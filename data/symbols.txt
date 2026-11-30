@@ -1,0 +1,15 @@
+# What is known about the game, by address of the reference version (hex): name and a short
+# description; "?" marks a guess. Only addresses, names and descriptions: nothing of the EXE.
+# 0x401000 entry_example  the program's entry
+0x412460 game_clock_ms  QueryPerformanceCounter in ms (or timeGetTime), paused time left out
+0x420c00 time_step  game time in ticks of 1/36 s since the last logic step (below 1: no step yet)
+0x438030 draw_primitive_list  draws the list at [0x498730] through 0x44f0e9 (hand-written assembly)
+0x440840 draw_car_marker  per car (argument: car number): a polygon (primitive type 0xf) into the frame buffer
+0x44f0e9 primitive_dispatch  assembly: walks a primitive list, jumps by type through the table at 0x4abe10
+0x450693 draw_type_f  ? primitive type 0xf (a triangle)
+0x452800 draw_type_11  textured perspective triangle; with its span code writes the row above the frame buffer
+0x40c720 draw_list_b  like 0x438030
+0x45afb0 pool_alloc_zeroed  game's pool allocator, the block cleared
+0x467510 sound_mix  the game's own mixer: writes the DirectSound primary buffer (DSSCL_WRITEPRIMARY)
+0x499abc delta_decode  assembly in .data: a byte-code decoder (jump table at 0x499b95)
+0x563db0 frame_buffer  static 0x77240 bytes (800x600 fits); the pointers before it (0x563d54...) get overwritten
