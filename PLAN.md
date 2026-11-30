@@ -34,13 +34,33 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
 ## Next (suggested order)
 
 1. Done 2026-11-30: framework changes are in recomp_kit (see Learned).
-2. Frame rate: the game runs unpaced (~1500 fps); fixed logic rate and pictures between
-   (GUIDE 8b), or at least `frame_limit::pace` at the Flip.
-3. Gamepad in races and menus, then the port's options menu (GUIDE 8f).
+2. Done 2026-11-30 (to be tried by hand): frame rate. The race's logic at a fixed 36 a
+   second, pictures in between with cars, wheels and camera interpolated; F10 menu with
+   VSync and Max FPS (unlimited too), every flip paced (`frames.rs`, `pictures.rs`).
+   Open: on Linux the picture's save of heap and .data copies everything each time (no
+   write watch there): measure, and keep only what the drawing writes if it is too slow.
+   Things that move without the object functions (particles, smoke?) are not interpolated
+   yet: look for them when playing.
+3. Gamepad in races and menus (GUIDE 8f).
 4. Widescreen and higher resolution for the software renderer (GUIDE 8c/8d).
 5. Play the whole game through (championship, all tracks, pursue mode).
 
 ## Learned
+
+- Frame rate (GUIDE 8b): the game's frame 0x4172b0 runs in a busy loop. In a race it runs
+  its logic only once the time step (0x420c00) is a whole tick (1/36 s): at most 36
+  pictures a second. A logic frame presents the picture drawn last (0x43e6c0 at 0x4177f3),
+  then runs fixed one-tick steps, then draws (0x436990). Now `frames::time_step` waits on a
+  `LogicClock` of 36 Hz (pictures meanwhile) and sets the last step's time [0x603ad0] so the
+  step is exactly one tick; the early present is skipped and each drawing is shown at once.
+- What the drawing reads: probed by changing one value, drawing again and comparing the
+  frame buffer. The car records' doubles are not drawn at all. The renderer draws objects
+  (0x2a bytes, int place +0xc.., 16-bit turns +0x18.., 4096 a turn) that the logic places
+  and moves (0x446eb0, 0x446f30), and reads the camera record (doubles) directly.
+- What the drawing changes: .data (put back by `Statics`) and the heap: the player's car
+  record (a tyre mark ring counter +0x540, a counter +0x5f8, smoothed values +0x284/+0x290)
+  and two 320x200 textures (tyre marks). The heap is put back page by page before the
+  picture's present (which writes the DirectDraw surfaces on the heap).
 
 - Sound: the game mixes itself and writes the primary buffer (SetCooperativeLevel 4,
   DSSCL_WRITEPRIMARY). dsound.rs gave the primary buffer no data; now it gets 64 KB and is

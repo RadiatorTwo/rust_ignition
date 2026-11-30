@@ -13,3 +13,19 @@
 0x467510 sound_mix  the game's own mixer: writes the DirectSound primary buffer (DSSCL_WRITEPRIMARY)
 0x499abc delta_decode  assembly in .data: a byte-code decoder (jump table at 0x499b95)
 0x563db0 frame_buffer  static 0x77240 bytes (800x600 fits); the pointers before it (0x563d54...) get overwritten
+0x412230 frame_tick  per pass of the message loop: the clock read into [0x49373c], then the game's frame 0x4172b0
+0x4172b0 game_frame  menus and race: in a race the time step, the logic (once a tick has passed), present, drawing
+0x43e6c0 present  the frame buffer copied to the back buffer (0x446410) and flipped
+0x436990 race_draw  the race drawn into the frame buffer: 3D, then the HUD (argument: the time step as a double)
+0x456c90 flip  through [0x50eb88] (0x45c4b0): IDirectDrawSurface::Flip
+0x446eb0 object_place  an object (0x2a bytes: int place +0xc/+0x10/+0x14, 16-bit turns +0x18.., 4096 a turn) put into the world's grid [0x63b5ec]
+0x446f30 object_move  an object moved (new place and turns), into another grid cell if needed
+0x43ef30 hud_player  ? HUD of a player's view (its rectangle in [0x552ffc] + 0x4c each)
+0x49373c clock_ms  the game's clock in ms, read once per pass
+0x603ad0 last_step_ticks  time of the last logic step in ticks (double)
+0x494990 still  with [0x552f10] == 2 the race's logic stands still (pause)
+0x552f18 race_state  4 while the race runs
+0x5daff4 cameras  pointer: a camera record of 0xc8 bytes per player (doubles: turns +0 (deg), +8 (rad), place +0x78/+0x80/+0x88)
+0x5daffc cars  pointer: car records of 0x484c bytes (doubles: place +0, +8, +0x10, heading +0xf8); not what is drawn
+0x6192f0 players  cars in the race
+0x4949a4 viewed_player  the player whose camera is shown

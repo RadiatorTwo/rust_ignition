@@ -6,7 +6,9 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod frames;
 mod hooks;
+mod pictures;
 
 use recomp::smc::SmcSpec;
 use recomp::ver::{Us, Version};
@@ -85,6 +87,22 @@ impl Game for MyGame {
 
     fn hooks(&self) -> Vec<(u32, recomp::rt::Hook)> {
         hooks::all()
+    }
+
+    fn options(&self) -> Vec<win32::platform::options::Page> {
+        use win32::platform::options;
+        // the port's settings menu (F10)
+        vec![options::Page {
+            title: "Display",
+            rows: [
+                options::fullscreen(),
+                options::window_size(),
+                options::frame_rate_display(),
+            ]
+            .into_iter()
+            .chain(frames::options())
+            .collect(),
+        }]
     }
 
     fn on_start(&self) {

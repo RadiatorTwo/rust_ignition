@@ -47,8 +47,9 @@ boundaries (`data/functions.json`) and our notes by address (`data/symbols.txt`)
   are `ign_win.btz` next to the EXE (1431 bytes, binary). Without it the game starts at the
   language selection. `Default.fil` only holds "Ignition version 6.53 initiated".
 - Game resolution up to 800x600; the static frame buffer is 0x563db0 (0x77240 bytes).
-- Logic: the clock 0x412460 (QPC, ms), the time step 0x420c00 in ticks of 1/36 s. Unpaced
-  the game runs at ~1500 pictures a second (no frame limit yet).
+- Logic: the clock 0x412460 (QPC, ms), the time step 0x420c00 in ticks of 1/36 s. The race's
+  logic runs at a fixed 36 a second with interpolated pictures in between (`frames.rs`,
+  `pictures.rs`, PLAN "Learned"). Every flip is paced (F10: VSync, Max FPS).
 - Renderer: DirectDraw only, a software renderer in hand-written assembly. No Glide, no D3D.
 - Code outside executable sections (`Game::code_in_data`): a decoder at 0x499abc..0x499b95
   in .data (jump table behind it), and the whole section `code` (0x64e000..0x64f597,
@@ -71,6 +72,9 @@ boundaries (`data/functions.json`) and our notes by address (`data/symbols.txt`)
   `target/release/rust_ignition.exe game_files/Ignition/IGN_WIN.EXE`.
 - Screenshots into the scratchpad (`RUSTIGNITION_SHOT=<dir>/s{t}.png`), never into the repo.
 - `RUSTIGNITION_SAMPLE=1`: crash reports name the guest instruction.
+- `RUSTIGNITION_RACE_LOG=1`: pictures a logic frame and objects mixed, every 10 s of race.
+  `RUSTIGNITION_PICTURE_LOG=<file>`: per picture its time, alpha, camera x, an object's x.
+- The port's settings are in `game_files/Ignition/registry.txt` (`MaxFps`, `VSync`).
 - `rtools` needs `--code 499abc:499b95 --code 64e000:64f597` for this EXE.
 - Debugging lessons: crash addresses like 0x8b8b4ce1 (repeated bytes) are pixels written
   over pointers. Find the writer by a temporary hook that compares memory before and after

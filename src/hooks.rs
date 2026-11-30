@@ -18,6 +18,12 @@ pub fn all() -> Vec<(u32, Hook)> {
     let table: &[(Us, Hook)] = &[
         (DRAW_LIST_A, draw_list_a),
         (DRAW_LIST_B, draw_list_b),
+        (crate::frames::TIME_STEP, crate::frames::time_step),
+        (crate::frames::PRESENT, crate::frames::present),
+        (crate::frames::RACE_DRAW, crate::frames::race_draw),
+        (crate::frames::FLIP, crate::frames::flip),
+        (crate::pictures::OBJECT_PLACE, crate::pictures::object_place),
+        (crate::pictures::OBJECT_MOVE, crate::pictures::object_move),
     ];
     table.iter().map(|&(a, h)| (a.at(), h)).collect()
 }
