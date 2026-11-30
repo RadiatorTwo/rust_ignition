@@ -76,7 +76,8 @@ boundaries (`data/functions.json`) and our notes by address (`data/symbols.txt`)
 - Test runs always with `RUSTIGNITION_BACKGROUND=1` (the user keeps working on the main monitor).
 - To reach a place in a race, let the user record (`RECORD`) and replay it: a hand-made
   script never gets there. Replays run with the settings they were made with (the user's
-  `ign_win.btz`: keep a copy and compare after the run). Recordings belong in the scratchpad.
+  `ign_win.btz`: copy the current file right before each run, put that copy back after it;
+  never an older backup, the user changes settings between runs). Recordings belong in the scratchpad.
 - Screenshots into the scratchpad (`RUSTIGNITION_SHOT=<dir>/s{t}.png`), never into the repo.
 - `RUSTIGNITION_SAMPLE=1`: crash reports name the guest instruction.
 - `RUSTIGNITION_RACE_LOG=1`: pictures a logic frame and objects mixed, every 10 s of race.

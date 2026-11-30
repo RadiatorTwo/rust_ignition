@@ -25,6 +25,9 @@ pub fn all() -> Vec<(u32, Hook)> {
         (crate::frames::FLIP, crate::frames::flip),
         (crate::pictures::OBJECT_PLACE, crate::pictures::object_place),
         (crate::pictures::OBJECT_MOVE, crate::pictures::object_move),
+        (crate::pad::HUMAN_CONTROL, crate::pad::human_control),
+        (crate::pad::KEY_DOWN, crate::pad::key_down),
+        (crate::pad::CONTROL, crate::pad::control),
     ];
     table.iter().map(|&(a, h)| (a.at(), h)).collect()
 }
@@ -82,6 +85,3 @@ fn guarded(c: &mut Cpu, f: Us) {
 
 #[allow(dead_code)]
 fn _example(_c: &mut Cpu) {}
-
-
-

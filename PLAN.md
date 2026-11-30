@@ -39,9 +39,13 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
    VSync and Max FPS (unlimited too), every flip paced (`frames.rs`, `pictures.rs`).
    Open: on Linux the picture's save of heap and .data copies everything each time (no
    write watch there): measure, and keep only what the drawing writes if it is too slow.
-   Things that move without the object functions (particles, smoke?) are not interpolated
-   yet: look for them when playing.
-3. Gamepad in races and menus (GUIDE 8f).
+   Tried by hand. Everything in the world's grid moves through the object functions (checked
+   by comparing the whole grid each logic frame); the trains' jerking is fixed (see Learned).
+3. Done 2026-11-30 (to be tried by hand): gamepad (`pad.rs`), whatever control the game's
+   options choose (the first player always takes the keyboard's way, the pad added). Race:
+   left stick or D-pad steers, RT gas, LT brake (analog), RB/LB gears, A boost, Y rear view,
+   bound on the F10 page Gamepad. Menus: D-pad/stick arrows, A Enter, B Escape, Start Enter;
+   in a race Start pauses.
 4. Widescreen and higher resolution for the software renderer (GUIDE 8c/8d).
 5. Play the whole game through (championship, all tracks, pursue mode).
 

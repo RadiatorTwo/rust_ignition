@@ -8,6 +8,7 @@
 
 mod frames;
 mod hooks;
+mod pad;
 mod pictures;
 
 use recomp::smc::SmcSpec;
@@ -89,20 +90,42 @@ impl Game for MyGame {
         hooks::all()
     }
 
+    fn joystick_axes(&self, n: u32, p: &win32::platform::dinput::Pad) -> [f32; 6] {
+        pad::joystick_axes(n, p)
+    }
+
+    fn pad_buttons(&self, n: u32, buttons: u32) -> u32 {
+        pad::pad_buttons(n, buttons)
+    }
+
+    fn pad_keys(&self) -> &'static [(u32, &'static str)] {
+        pad::keys()
+    }
+
+    fn pad_start(&self) -> win32::PadStart {
+        pad::start()
+    }
+
     fn options(&self) -> Vec<win32::platform::options::Page> {
         use win32::platform::options;
         // the port's settings menu (F10)
-        vec![options::Page {
-            title: "Display",
-            rows: [
-                options::fullscreen(),
-                options::window_size(),
-                options::frame_rate_display(),
-            ]
-            .into_iter()
-            .chain(frames::options())
-            .collect(),
-        }]
+        vec![
+            options::Page {
+                title: "Display",
+                rows: [
+                    options::fullscreen(),
+                    options::window_size(),
+                    options::frame_rate_display(),
+                ]
+                .into_iter()
+                .chain(frames::options())
+                .collect(),
+            },
+            options::Page {
+                title: "Gamepad",
+                rows: pad::options(),
+            },
+        ]
     }
 
     fn on_start(&self) {
