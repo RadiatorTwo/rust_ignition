@@ -208,9 +208,6 @@ impl Image {
         }
     }
 
-    /// Replaces the bytes at a virtual address (in a section's raw data) when they are `old`:
-    /// a change to the game's code before it is compiled (`Game::code_patches`). Other bytes
-    /// there (another version of the EXE) are an error, nothing is changed.
     /// Count `lo..hi` of a section that is not executable as code: hand-written assembly the
     /// linker put among the data (Ignition's decoder at 0x499abc in .data). The section is
     /// split into its part before, the code, and its part after (same names).
@@ -241,6 +238,9 @@ impl Image {
         Ok(())
     }
 
+    /// Replaces the bytes at a virtual address (in a section's raw data) when they are `old`:
+    /// a change to the game's code before it is compiled (`Game::code_patches`). Other bytes
+    /// there (another version of the EXE) are an error, nothing is changed.
     pub fn patch(&mut self, addr: u32, old: &[u8], new: &[u8]) -> Result<(), String> {
         if old.len() != new.len() {
             return Err(format!(

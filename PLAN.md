@@ -33,7 +33,7 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
 
 ## Next (suggested order)
 
-1. Bring the framework changes back into recomp_kit (ask the user first; list under Learned).
+1. Done 2026-11-30: framework changes are in recomp_kit (see Learned).
 2. Frame rate: the game runs unpaced (~1500 fps); fixed logic rate and pictures between
    (GUIDE 8b), or at least `frame_limit::pace` at the Flip.
 3. Gamepad in races and menus, then the port's options menu (GUIDE 8f).
@@ -54,7 +54,8 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
   Tests: lifter switches (NO_USUAL87, FLAGS_ALL, X87 cache off, NO_NEAR24) changed nothing;
   no self-modifying code; not the frame rate.
 - Crash reports name the guest instruction with `RUSTIGNITION_SAMPLE=1` (`jit::guest_at`).
-- Changes to the framework copy (candidates for recomp_kit, ask first):
+- Changes to the framework copy, brought into recomp_kit on 2026-11-30 (its dsound.rs
+  already had DSSCL_WRITEPRIMARY from Motorhead, with a 3x gain for the game's own mix):
   - `Image::relocated`; `find_functions` and `Program::build` take only relocated words
     as pointers when the image has relocations.
   - `Image::mark_code`, `Game::code_in_data`, `rtools --code`: code in non-executable
