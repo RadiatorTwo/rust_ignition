@@ -43,14 +43,39 @@ boundaries (`data/functions.json`) and our notes by address (`data/symbols.txt`)
   Development System"). The CD image lies in `game_files/cd/` (cue + 8 tracks: track 1 data,
   2..8 music), the extracted CD in `game_files/Ignition/` (`rtools iso <track 1.bin>
   --extract`). The game runs from the CD's root folder; no installer step needed so far.
-- No registry (no advapi32). Settings go into `Default.fil` next to the EXE.
+- No registry (no advapi32). The game's settings (language, graphics, keys, driver names)
+  are `ign_win.btz` next to the EXE (1431 bytes, binary). Without it the game starts at the
+  language selection. `Default.fil` only holds "Ignition version 6.53 initiated".
+- Game resolution up to 800x600; the static frame buffer is 0x563db0 (0x77240 bytes).
+- Logic: the clock 0x412460 (QPC, ms), the time step 0x420c00 in ticks of 1/36 s. Unpaced
+  the game runs at ~1500 pictures a second (no frame limit yet).
 - Renderer: DirectDraw only, a software renderer in hand-written assembly. No Glide, no D3D.
 - Code outside executable sections (`Game::code_in_data`): a decoder at 0x499abc..0x499b95
   in .data (jump table behind it), and the whole section `code` (0x64e000..0x64f597,
   flagged as writable data) with the renderer's routines.
 - CD music through `mciSendStringA` ("open cdaudio", MSF positions on the whole disc).
+- Sound effects: the game mixes itself (0x467510) and writes the DirectSound primary buffer
+  (SetCooperativeLevel 4, DSSCL_WRITEPRIMARY); dsound.rs gives such a primary buffer data.
+- Races crashed with perspective correction on (the original's fault, its README says so):
+  the textured perspective triangles (type 0x11, 0x452800) write the row above the frame
+  buffer, over [0x563d54] and others. Fixed in hooks.rs (guarded list drawers 0x438030,
+  0x40c720). Confirmed by the user.
 - Discovery uses the relocations: only words .reloc names count as pointers (text in .data
   read as 0x454d41 had made a function inside an instruction).
+
+## Testing
+
+- Scripted run into a race (fresh settings: move `ign_win.btz` away first and put it back
+  after; it is the user's): `RUSTIGNITION_INPUT="6000:Enter 18000:Enter 22000:Enter
+  25000:Enter 28000:Enter 31000:Enter 34000:Enter 37000:Enter 40000:Enter 45000:Up*25000"`
+  `target/release/rust_ignition.exe game_files/Ignition/IGN_WIN.EXE`.
+- Screenshots into the scratchpad (`RUSTIGNITION_SHOT=<dir>/s{t}.png`), never into the repo.
+- `RUSTIGNITION_SAMPLE=1`: crash reports name the guest instruction.
+- `rtools` needs `--code 499abc:499b95 --code 64e000:64f597` for this EXE.
+- Debugging lessons: crash addresses like 0x8b8b4ce1 (repeated bytes) are pixels written
+  over pointers. Find the writer by a temporary hook that compares memory before and after
+  a call. Hooks on the hand-written assembly entries (0x44f0e9, 0x465bb5) broke the game;
+  hook the C wrappers that call them.
 
 ## Next steps
 

@@ -14,13 +14,13 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
 
 - [x] the game opens its window
 - [x] language selection, intro and the attract demo race show (`RUSTIGNITION_SHOT`)
-- [ ] the main menu shows (Enter picks the language; Space in the attract demo did nothing)
+- [x] the main menu shows, races start and play (keyboard; Xbox pad is detected)
 - [ ] the menu answers to mouse and keys (`RUSTIGNITION_INPUT`)
 
 ## 3. Playing
 
-- [ ] the first level starts and plays
-- [ ] sound, music, videos
+- [x] the first level starts and plays
+- [x] sound, music (CD tracks from the image); videos: none seen yet
 - [ ] saving and loading
 - [ ] the whole game played through
 
@@ -30,6 +30,15 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
 - [ ] high resolution, widescreen, settings
 - [ ] gamepad
 - [ ] release (tag `v*`)
+
+## Next (suggested order)
+
+1. Bring the framework changes back into recomp_kit (ask the user first; list under Learned).
+2. Frame rate: the game runs unpaced (~1500 fps); fixed logic rate and pictures between
+   (GUIDE 8b), or at least `frame_limit::pace` at the Flip.
+3. Gamepad in races and menus, then the port's options menu (GUIDE 8f).
+4. Widescreen and higher resolution for the software renderer (GUIDE 8c/8d).
+5. Play the whole game through (championship, all tracks, pursue mode).
 
 ## Learned
 
