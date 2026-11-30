@@ -94,6 +94,13 @@ pub trait Game: Sync {
         Vec::new()
     }
 
+    /// Static data moved before compiling: (lo, hi, to), every address in `lo..hi` the code and
+    /// data hold (by the relocations) becomes `to + (address - lo)` (`Image::move_data`). For a
+    /// static buffer made larger: the port maps the memory at `to` itself (`on_start`).
+    fn moved_data(&self) -> Vec<(u32, u32, u32)> {
+        Vec::new()
+    }
+
     /// Code among the data: (start, end) of hand-written assembly in a section that is not
     /// executable (the linker put it there). Compiled like the rest (`Image::mark_code`).
     fn code_in_data(&self) -> Vec<(u32, u32)> {

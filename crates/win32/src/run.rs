@@ -101,6 +101,10 @@ fn start() -> u32 {
     for (addr, old, new) in g.code_patches() {
         img.patch(addr, old, new).unwrap_or_else(|e| panic!("{e}"));
     }
+    for (lo, hi, to) in g.moved_data() {
+        let n = img.move_data(lo, hi, to);
+        eprintln!("static data {lo:#x}..{hi:#x} moved to {to:#x}: {n} addresses");
+    }
     for (lo, hi) in g.code_in_data() {
         img.mark_code(lo, hi).unwrap_or_else(|e| panic!("{e}"));
     }

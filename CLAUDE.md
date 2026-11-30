@@ -49,7 +49,10 @@ boundaries (`data/functions.json`) and our notes by address (`data/symbols.txt`)
 - No registry (no advapi32). The game's settings (language, graphics, keys, driver names)
   are `ign_win.btz` next to the EXE (1431 bytes, binary). Without it the game starts at the
   language selection. `Default.fil` only holds "Ignition version 6.53 initiated".
-- Game resolution up to 800x600; the static frame buffer is 0x563db0 (0x77240 bytes).
+- Game resolution up to 800x600 (index [0x552fc0]); the static frame buffer 0x563db0 (0x77240
+  bytes) is moved to 0xc01000 (`wide.rs`, `Game::moved_data`: every relocated address in it
+  rewritten before compiling), room for 1400x600. Widescreen (Hor+): in 800x600 a race is
+  600 x aspect wide (at most 1400, the renderer's limit); menus stay 4:3.
 - Logic: the clock 0x412460 (QPC, ms), the time step 0x420c00 in ticks of 1/36 s. The race's
   logic runs at a fixed 36 a second with interpolated pictures in between (`frames.rs`,
   `pictures.rs`, PLAN "Learned"). Every flip is paced (F10: VSync, Max FPS).
@@ -62,8 +65,8 @@ boundaries (`data/functions.json`) and our notes by address (`data/symbols.txt`)
   (SetCooperativeLevel 4, DSSCL_WRITEPRIMARY); dsound.rs gives such a primary buffer data.
 - Races crashed with perspective correction on (the original's fault, its README says so):
   the textured perspective triangles (type 0x11, 0x452800) write the row above the frame
-  buffer, over [0x563d54] and others. Fixed in hooks.rs (guarded list drawers 0x438030,
-  0x40c720). Confirmed by the user.
+  buffer, over [0x563d54] and others. Fixed first by guarded list drawers (confirmed by the
+  user), now by the moved frame buffer's 4 KB margin (`wide.rs`).
 - Discovery uses the relocations: only words .reloc names count as pointers (text in .data
   read as 0x454d41 had made a function inside an instruction).
 

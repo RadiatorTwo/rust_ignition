@@ -68,11 +68,11 @@ pub const FLIP: Us = Us(0x456c90);
 /// The logic rate: ticks a second.
 const RATE: u32 = 36;
 
-/// The game's static data (.data, the frame buffer in it) put back after each picture; the
-/// frame buffer is left as the picture drew it.
+/// The game's static data (.data) put back after each picture. The frame buffer, left as the
+/// picture drew it, is no longer in it (`wide::FRAME_BUFFER`).
 static STATICS: Statics = Statics {
     range: (0x47c000, 0x64bf80),
-    left: &[(0x563db0, 0x563db0 + 0x77240)],
+    left: &[],
 };
 
 /// The heap put back after a picture's drawing (before its present, which writes the

@@ -27,8 +27,8 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
 ## 4. Port
 
 - [ ] setup from the CD or a CD image (`required`, `video_marker`)
-- [ ] high resolution, widescreen, settings
-- [ ] gamepad
+- [x] widescreen (Hor+, settings menu); higher than 600 rows: not yet
+- [x] gamepad
 - [ ] release (tag `v*`)
 
 ## Next (suggested order)
@@ -46,10 +46,22 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
    left stick or D-pad steers, RT gas, LT brake (analog), RB/LB gears, A boost, Y rear view,
    bound on the F10 page Gamepad. Menus: D-pad/stick arrows, A Enter, B Escape, Start Enter;
    in a race Start pauses.
-4. Widescreen and higher resolution for the software renderer (GUIDE 8c/8d).
+4. Done 2026-11-30 (to be tried by hand): widescreen (`wide.rs`). In 800x600 a race is 600
+   rows and 600 x the window's aspect columns (at most 1400), Hor+; F10 Display "Widescreen"
+   (from the next race). Open: more than 600 rows (row table 0x49ca44 has 600 entries, the
+   reciprocal table follows; 0x44f070 refuses more), objects at the wide edges popping in
+   (not seen in a scripted run).
 5. Play the whole game through (championship, all tracks, pursue mode).
 
 ## Learned
+
+- Widescreen: the software renderer is general up to 1400x600 (0x44f070: a row table from
+  the width); views are placed from [0x553000]/[0x563c10] (0x43e2a0); the cameras' focal
+  lengths (+0x58, +0x5c, 550 at 800x600) are pixels, so a wider screen alone is Hor+. Only
+  the static frame buffer was too small: `Image::move_data` rewrites every relocated address
+  in 0x563daf..0x5daff0 (the game also indexes it one early) to memory the port maps; its
+  margin takes the perspective triangles' stray row (the list drawer guards are gone).
+  Savestates from before the move may hold pointers to the old buffer.
 
 - Recordings (`RECORD`) count in logic frames and save the whole game at the race's start
   (`input_clock` from Motorhead): a replay goes exactly as recorded. For that the game's clock

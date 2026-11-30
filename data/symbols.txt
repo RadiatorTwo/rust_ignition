@@ -12,7 +12,7 @@
 0x45afb0 pool_alloc_zeroed  game's pool allocator, the block cleared
 0x467510 sound_mix  the game's own mixer: writes the DirectSound primary buffer (DSSCL_WRITEPRIMARY)
 0x499abc delta_decode  assembly in .data: a byte-code decoder (jump table at 0x499b95)
-0x563db0 frame_buffer  static 0x77240 bytes (800x600 fits); the pointers before it (0x563d54...) get overwritten
+0x563db0 frame_buffer  static 0x77240 bytes (800x610); also addressed one early ([i + 0x563daf]); moved by the port (wide.rs)
 0x412230 frame_tick  per pass of the message loop: the clock read into [0x49373c], then the game's frame 0x4172b0
 0x4172b0 game_frame  menus and race: in a race the time step, the logic (once a tick has passed), present, drawing
 0x43e6c0 present  the frame buffer copied to the back buffer (0x446410) and flipped
@@ -34,3 +34,12 @@
 0x525e48 race_start_ms  the clock at the race's start (set anew when the countdown ends, 0x420d10)
 0x563bd0 trains_due  ticks due for the trains (double): one move per whole tick
 0x563d48 race_ticks  ticks since the race's start at the last frame (double)
+0x43dea0 race_screen  the race's screen by [0x552fc0]: display mode, width/height, cameras' focal lengths, views (0x43e2a0), renderer (0x43e6a0)
+0x43e2a0 views_place  each player's view rectangle from the screen's width and height and the view size option
+0x44f070 renderer_init  assembly: eax width (at most 1400), ebx height (at most 600): row table 0x49ca44, pitch [0x49ca3c]
+0x456be0 set_mode  the display mode [0x4ba6e0] x [0x4ba6e4] x [0x4ba6e8] (through [0x50eb70])
+0x456cc0 screen  cdecl (buffer, width, pitch, height, bits): the frame buffer's screen for the present
+0x552fc0 resolution  0 320x200, 1 640x480, 2 800x600
+0x553000 screen_width  the race's screen width in pixels
+0x563c10 screen_height  the race's screen height in pixels
+0x4ba6e0 mode_width  display mode width (then height, bits at +4, +8)

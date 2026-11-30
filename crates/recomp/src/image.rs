@@ -186,6 +186,31 @@ impl Image {
         self.base = base;
     }
 
+    /// Move static data elsewhere in the guest's memory: every relocated word (code's
+    /// addresses and displacements, pointers in the data) whose value lies in `lo..hi` gets
+    /// `to - lo` added (`Game::moved_data`: a static buffer made larger in memory of the
+    /// port's own). Returns how many words were changed.
+    pub fn move_data(&mut self, lo: u32, hi: u32, to: u32) -> usize {
+        let mut n = 0;
+        for a in self.relocated() {
+            let Some(o) = self
+                .sections
+                .iter()
+                .find(|s| a >= s.va && a + 4 <= s.va + s.rsize)
+                .map(|s| (s.raw + a - s.va) as usize)
+            else {
+                continue;
+            };
+            let v = le32(&self.data, o);
+            if (lo..hi).contains(&v) {
+                let v = v - lo + to;
+                self.data[o..o + 4].copy_from_slice(&v.to_le_bytes());
+                n += 1;
+            }
+        }
+        n
+    }
+
     /// Several images (each at its own base) as one, for finding and compiling their code
     /// together. Base and entry are the first one's; the headers of the others are left out.
     pub fn combine(parts: &[&Image]) -> Image {

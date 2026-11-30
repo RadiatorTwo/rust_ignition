@@ -105,6 +105,15 @@ fn rebase() {
 }
 
 #[test]
+fn move_data() {
+    let mut img = Image::parse(dll());
+    let to = 0x00c0_0000;
+    assert_eq!(img.move_data(BASE + 0x1010, BASE + 0x1014, to), 1);
+    assert_eq!(img.u32(BASE + 0x1005), to, "the instruction's address moved");
+    assert_eq!(img.u32(BASE + 0x1010), BASE + 0x1004, "a pointer elsewhere stays");
+}
+
+#[test]
 fn combine() {
     let a = Image::parse(dll());
     let mut b = Image::parse(dll());

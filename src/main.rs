@@ -10,6 +10,7 @@ mod frames;
 mod hooks;
 mod pad;
 mod pictures;
+mod wide;
 
 use recomp::smc::SmcSpec;
 use recomp::ver::{Us, Version};
@@ -81,6 +82,10 @@ impl Game for MyGame {
         ]
     }
 
+    fn moved_data(&self) -> Vec<(u32, u32, u32)> {
+        vec![wide::moved()]
+    }
+
     fn smc(&self) -> SmcSpec {
         // self-modifying code beyond `mov [code], x` (see `rtools smc`)
         SmcSpec::default()
@@ -116,6 +121,7 @@ impl Game for MyGame {
                     options::fullscreen(),
                     options::window_size(),
                     options::frame_rate_display(),
+                    wide::option(),
                 ]
                 .into_iter()
                 .chain(frames::options())
@@ -130,6 +136,7 @@ impl Game for MyGame {
 
     fn on_start(&self) {
         recomp::image::set_symbols(include_str!("../data/symbols.txt"));
+        wide::on_start();
     }
 }
 
