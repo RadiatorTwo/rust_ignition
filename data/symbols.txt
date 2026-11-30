@@ -29,3 +29,8 @@
 0x5daffc cars  pointer: car records of 0x484c bytes (doubles: place +0, +8, +0x10, heading +0xf8); not what is drawn
 0x6192f0 players  cars in the race
 0x4949a4 viewed_player  the player whose camera is shown
+0x4357a0 trains_move  moves the trains a step along their paths (object_move per part)
+0x4937ac clock_sum  the game's clock (ms it ran); 0x412460 returns it
+0x525e48 race_start_ms  the clock at the race's start (set anew when the countdown ends, 0x420d10)
+0x563bd0 trains_due  ticks due for the trains (double): one move per whole tick
+0x563d48 race_ticks  ticks since the race's start at the last frame (double)

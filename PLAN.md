@@ -47,6 +47,18 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
 
 ## Learned
 
+- Recordings (`RECORD`) count in logic frames and save the whole game at the race's start
+  (`input_clock` from Motorhead): a replay goes exactly as recorded. For that the game's clock
+  (0x412460, [0x4937ac]) runs in the race at exactly a logic frame a frame (`game_clock`);
+  with the real clock the cars stood elsewhere from the first frame on.
+- Trains (Canada): the race's frame moves them (0x4357a0) once per whole tick in [0x563bd0],
+  to which it adds the ticks since the last frame from the ms clock. With 27 or 28 ms a frame
+  that was 0.97 or 1.01: every ninth frame two moves, the next none, and the train jerked back
+  and forth between pictures. `time_step` sets the count halfway between whole ticks before
+  each frame. Never set it outright: after the countdown the race's start [0x525e48] is set
+  anew, the count falls far below zero and the trains wait ~5.6 s (the original too); without
+  the wait the train had passed before the player came.
+
 - Frame rate (GUIDE 8b): the game's frame 0x4172b0 runs in a busy loop. In a race it runs
   its logic only once the time step (0x420c00) is a whole tick (1/36 s): at most 36
   pictures a second. A logic frame presents the picture drawn last (0x43e6c0 at 0x4177f3),

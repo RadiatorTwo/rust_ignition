@@ -15,14 +15,16 @@
 //! Outside the race (menus, the pause) the game draws a picture each pass of its loop: the flip
 //! keeps them to the pace chosen (the original's flip waited for the display's refresh).
 
-use recomp::rt::{Cpu, ESP, call_original};
+use recomp::rt::{Cpu, EAX, ESP, call_original};
 use recomp::ver::Us;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use win32::platform::options::Row;
 use win32::platform::tween::{self, LogicClock, Pacer, Statics};
-use win32::platform::{frame_limit, guest_call, hold_turn, mem, options, without_turn};
+use win32::platform::{
+    frame_limit, guest_call, hold_turn, input_clock, mem, options, without_turn,
+};
 
 /// The time step: ticks since the last logic step (a double in st0); below 1 the step is not
 /// taken (the last step's time `LAST_TICKS` stays).
@@ -30,12 +32,20 @@ pub const TIME_STEP: Us = Us(0x420c00);
 /// Where the race's frame (0x4172b0) goes on after asking the time step for its logic.
 const AFTER_RACE_STEP: Us = Us(0x417413);
 /// The game's clock in ms (0x412460 reads it) and where the loop keeps it.
-const GAME_CLOCK: Us = Us(0x412460);
+pub const GAME_CLOCK: Us = Us(0x412460);
 const CLOCK_MS: Us = Us(0x49373c);
+/// The game's clock itself: ms it ran (it goes on with the real time while the game runs).
+const CLOCK_SUM: Us = Us(0x4937ac);
 /// The time of the last logic step, in ticks (double).
 const LAST_TICKS: Us = Us(0x603ad0);
 /// Ticks a millisecond.
 const TICKS_PER_MS: f64 = 0.036;
+
+/// The trains' own pace: after its logic the race's frame adds the ticks since the last frame
+/// (from the ms since the race's start) to this and moves the trains (0x4357a0) once for each
+/// whole tick in it. When the countdown ends the race's start is set anew and it falls far
+/// below zero: the trains wait a few seconds (the original does so too).
+const TRAIN_DUE: Us = Us(0x563bd0);
 
 /// The race's state: 4 while it runs (the logic runs only then).
 const RACE_STATE: Us = Us(0x552f18);
@@ -135,6 +145,9 @@ static PACER: Pacer = Pacer::new();
 static LAST: Mutex<Option<Instant>> = Mutex::new(None);
 /// The race's logic frames since it started (pictures note what they mix by it).
 pub static FRAME: AtomicU64 = AtomicU64::new(0);
+/// The game's clock at the race's start (after a replay's savestate): in the race the clock
+/// goes on by exactly a logic frame each frame.
+static RACE_CLOCK: Mutex<u32> = Mutex::new(0);
 /// A picture between logic frames is being drawn.
 static PICTURE: AtomicBool = AtomicBool::new(false);
 
@@ -176,9 +189,13 @@ pub fn time_step(c: &mut Cpu) {
         LOGIC.reset();
         crate::pictures::forget();
         FRAME.store(0, Ordering::Relaxed);
+        // a recording's start: the whole game saved, or loaded in a replay
+        input_clock::start(c);
+        *RACE_CLOCK.lock().unwrap() = mem().rd32(CLOCK_SUM.at());
     }
     LOGIC.frame(|| picture(c), &PACER, frame_limit::min_period());
     *LAST.lock().unwrap() = Some(Instant::now());
+    input_clock::logic_frame(LOGIC.frame_time());
     FRAME.fetch_add(1, Ordering::Relaxed);
     // the clock as it is now (the loop read it before the wait), and the last step made
     // exactly a tick before it. Always one tick: after a pause of the port's menu the logic
@@ -192,9 +209,39 @@ pub fn time_step(c: &mut Cpu) {
     while now - last < 1.0 {
         last = last.next_down();
     }
-    m.wr32(LAST_TICKS.at(), last.to_bits() as u32);
-    m.wr32(LAST_TICKS.at() + 4, (last.to_bits() >> 32) as u32);
+    wr64(LAST_TICKS.at(), last);
+    // the trains: one move a logic frame. The clock counts whole ms, a frame is 27.78 of
+    // them: from 27 or 28 ms the trains got 0.97 or 1.01 ticks, and every ninth frame or so
+    // moved twice, the next not at all (they jerked back and forth between the pictures).
+    // Halfway between two whole ticks, a frame's tick or so always gives one move (a wait
+    // stays as long).
+    let due = rd64(TRAIN_DUE.at());
+    wr64(TRAIN_DUE.at(), due.floor() + 0.5);
     call_original(c, TIME_STEP.at());
+}
+
+fn rd64(a: u32) -> f64 {
+    let m = mem();
+    f64::from_bits(m.rd32(a) as u64 | (m.rd32(a + 4) as u64) << 32)
+}
+
+fn wr64(a: u32, v: f64) {
+    let m = mem();
+    m.wr32(a, v.to_bits() as u32);
+    m.wr32(a + 4, (v.to_bits() >> 32) as u32);
+}
+
+/// The game's clock. In the race it is the race's start plus its logic frames, whatever the
+/// computer's speed: a replay sees the same times as its recording (the race keeps times from
+/// it). Elsewhere it goes on with the real time from there.
+pub fn game_clock(c: &mut Cpu) {
+    call_original(c, GAME_CLOCK.at());
+    if in_race() {
+        let frames = FRAME.load(Ordering::Relaxed);
+        let ms = *RACE_CLOCK.lock().unwrap() + (frames * 1000 / RATE as u64) as u32;
+        mem().wr32(CLOCK_SUM.at(), ms);
+        c.r[EAX] = ms;
+    }
 }
 
 /// The present. The race frame's own, before its drawing, shows the picture drawn last:

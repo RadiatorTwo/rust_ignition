@@ -34,7 +34,9 @@ boundaries (`data/functions.json`) and our notes by address (`data/symbols.txt`)
 - `data/symbols.txt`: what we know about the game's functions and data, by address.
 - Switches (prefix `RUSTIGNITION_`): `TRACE_API=1` every import call, `TRACE_MSG=1` window
   messages, `WATCH=1` where the game is every 2 s, `SHOT=file.png` screenshots,
-  `INPUT="5000:click@320,240 8000:Enter"` scripted input, `RECORD=file.txt` records input,
+  `INPUT="5000:click@320,240 8000:Enter"` scripted input, `RECORD=file.txt` records input
+  (in logic frames, with a savestate `file.txt.1.state` at the race's start; `INPUT=@file.txt`
+  plays it back exactly),
   `NO_VIDEO=1`, `WINDOW=1280x960`, `COUNT=file` calls per function, `BACKGROUND=1` (test runs:
   no start window, the game's window on another monitor and without taking the focus).
 
@@ -72,6 +74,9 @@ boundaries (`data/functions.json`) and our notes by address (`data/symbols.txt`)
   25000:Enter 28000:Enter 31000:Enter 34000:Enter 37000:Enter 40000:Enter 45000:Up*25000"`
   `target/release/rust_ignition.exe game_files/Ignition/IGN_WIN.EXE`.
 - Test runs always with `RUSTIGNITION_BACKGROUND=1` (the user keeps working on the main monitor).
+- To reach a place in a race, let the user record (`RECORD`) and replay it: a hand-made
+  script never gets there. Replays run with the settings they were made with (the user's
+  `ign_win.btz`: keep a copy and compare after the run). Recordings belong in the scratchpad.
 - Screenshots into the scratchpad (`RUSTIGNITION_SHOT=<dir>/s{t}.png`), never into the repo.
 - `RUSTIGNITION_SAMPLE=1`: crash reports name the guest instruction.
 - `RUSTIGNITION_RACE_LOG=1`: pictures a logic frame and objects mixed, every 10 s of race.
