@@ -1,10 +1,92 @@
 //! A list of the game's primitives read into triangles for the GPU.
 
+use recomp::ver::Us;
+use std::collections::HashMap;
+use std::sync::Mutex;
 use win32::platform::mem;
+
+/// The view being drawn: its points' count at +0x5c (see `pictures::OBJECTS_TO_VIEW`).
+const VIEW: Us = Us(0x63c5f0);
+/// The view's points: x, y (24.8, on the screen), z (the depth), 12 bytes each.
+const POINTS: Us = Us(0x63c5ec);
+/// The nearest depth the game projects at: a point nearer (behind the camera too) is put
+/// there, its place on the screen far off.
+const NEAR: Us = Us(0x50ddfc);
+
+/// The depth of each point projected since the last list, by its place on the screen. The
+/// primitives copy their corners' places from these points (the faces' builders, 0x44bb90 and
+/// others), so a corner finds its true depth here: affine triangles carry none, perspective
+/// ones carry one the game pulls toward the face's mean between keys 480 and 720 (its fade to
+/// affine), which made neighbouring faces fight.
+///
+/// Kept as each pass projects them (`points_made`): a frame projects the cars and the world
+/// in passes of their own into the same buffer, and with what was left at the list the car
+/// had no depth (what came after it was drawn over it).
+static SEEN: Mutex<Option<HashMap<(i32, i32), i32>>> = Mutex::new(None);
+
+/// A pass's points (0x449e70 has just run).
+pub fn points_made() {
+    let m = mem();
+    let view = m.rd32(VIEW.at());
+    let pts = m.rd32(POINTS.at());
+    if view == 0 || pts == 0 {
+        return;
+    }
+    // the buffer holds 20000 points (0x4468d0)
+    let n = m.rd32(view + 0x5c).min(20000);
+    let mut seen = SEEN.lock().unwrap();
+    let at = seen.get_or_insert_with(HashMap::new);
+    // lists not drawn by us (a menu's) leave theirs: not without end
+    if at.len() > 200_000 {
+        at.clear();
+    }
+    for k in 0..n {
+        let a = pts + 12 * k;
+        let z = m.rd32(a + 8) as i32;
+        if z > 0 {
+            at.insert((m.rd32(a) as i32, m.rd32(a + 4) as i32), z);
+        }
+    }
+}
+
+/// The points seen since the last list (taken: the next list starts anew).
+fn depths() -> HashMap<(i32, i32), i32> {
+    SEEN.lock().unwrap().take().unwrap_or_default()
+}
+
+/// A corner's place as the game has it (24.8).
+fn key(v: &Vertex) -> (i32, i32) {
+    ((v.x * 256.0).round() as i32, (v.y * 256.0).round() as i32)
+}
+
+/// The triangle's corners at their points' depths. A corner without a point (a few far
+/// triangles have one) takes the mean of those with one; with none, a perspective or flat
+/// triangle keeps its own depths and the rest stays without (drawn in the list's order).
+/// A triangle with a corner at the nearest depth (behind the camera: the ground under the
+/// car) has no true depth there and is drawn without (its depth hid the car, its shadow and
+/// its tyre marks).
+fn true_depths(tri: &mut Tri, at: &HashMap<(i32, i32), i32>, near: f32) {
+    let found = tri.v.map(|v| at.get(&key(&v)).copied());
+    let clamped = |z: f32| z > 0.0 && z <= near;
+    if tri.v.iter().any(|v| clamped(v.z)) || found.iter().flatten().any(|&z| clamped(z as f32)) {
+        tri.v.iter_mut().for_each(|v| v.z = 0.0);
+        return;
+    }
+    let known: Vec<i32> = found.iter().flatten().copied().collect();
+    if known.is_empty() {
+        return;
+    }
+    let mean = known.iter().map(|&z| z as f32).sum::<f32>() / known.len() as f32;
+    for (v, z) in tri.v.iter_mut().zip(found) {
+        v.z = z.map_or(mean, |z| z as f32);
+    }
+}
 
 /// One corner: place in pixels, texture place in texels and w (the depth for perspective
 /// textures, 1 for affine ones and flat colours), the texture page's layer (or -1), a flat
-/// colour (or -1), the blend table's layer (or -1). Layers are set once the pages are uploaded.
+/// colour (or -1), the blend table's layer (or -1), the depth for the depth test (0: the
+/// primitive has none) and the bias that lets later primitives win at the same depth. Layers
+/// and bias are set when the triangles are drawn.
 #[derive(Clone, Copy, Default)]
 #[repr(C)]
 pub struct Vertex {
@@ -16,6 +98,8 @@ pub struct Vertex {
     pub page: f32,
     pub color: f32,
     pub table: f32,
+    pub z: f32,
+    pub bias: f32,
 }
 
 /// A triangle and the pages it reads (guest addresses of the texture and the blend table, 0
@@ -26,6 +110,35 @@ pub struct Tri {
     pub v: [Vertex; 3],
     pub page: u32,
     pub table: u32,
+}
+
+impl Tri {
+    /// Whether all its corners have a depth (almost all: see `true_depths`): such triangles
+    /// are drawn with the depth test, the others in the list's order over whatever is there.
+    pub fn has_depth(&self) -> bool {
+        self.v.iter().all(|v| v.z > 0.0)
+    }
+
+    /// How it meets the depth: not at all (no depth), tested only (flat blended triangles:
+    /// the cars' shadows and tyre marks, flat objects of their own just over or under the
+    /// ground: tested they vanished into it, so they count a little nearer and write none),
+    /// or tested and written.
+    pub fn depth(&self) -> Depth {
+        if !self.has_depth() {
+            Depth::None
+        } else if self.kind == 0x13 {
+            Depth::Test
+        } else {
+            Depth::Write
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Depth {
+    None,
+    Test,
+    Write,
 }
 
 pub struct Scene {
@@ -69,6 +182,7 @@ impl Scene {
     /// colour table (header +0xc, the background's colour is in it).
     pub fn read(list: u32, clip: [i32; 4], shades: u32) -> Scene {
         let m = mem();
+        let at = depths();
         let mut tris = Vec::new();
         let mut p = list;
         loop {
@@ -120,6 +234,7 @@ impl Scene {
                             u: fx(w(11 + 2 * k)),
                             v: fx(w(12 + 2 * k)),
                             w: if z > 0 { z as f32 } else { 1.0 },
+                            z: z.max(0) as f32,
                             color: -1.0,
                             ..Default::default()
                         }
@@ -133,6 +248,7 @@ impl Scene {
                         x: fx(w(1 + 3 * k)),
                         y: fx(w(2 + 3 * k)),
                         w: 1.0,
+                        z: (w(3 + 3 * k) as i32).max(0) as f32,
                         color,
                         ..Default::default()
                     };
@@ -149,7 +265,13 @@ impl Scene {
                 // a dot: x, y (24.8), a colour, its blend table
                 0x02 => {
                     let (x, y) = ((w(1) as i32 >> 8) as f32, (w(2) as i32 >> 8) as f32);
+                    let from = tris.len();
                     rect(&mut tris, t, [x, y, x + 1.0, y + 1.0], w(3) & 0xff, w(4));
+                    if let Some(&z) = at.get(&(w(1) as i32, w(2) as i32)) {
+                        for tri in &mut tris[from..] {
+                            tri.v.iter_mut().for_each(|v| v.z = z as f32);
+                        }
+                    }
                 }
                 // a sprite: its record (anchor x, y; u0, v0, u1, v1 (8.8); the texture page;
                 // the blend table), a 2x2 matrix (16.16: a, b, c, d), its place (24.8). The
@@ -180,10 +302,19 @@ impl Scene {
                     let pc = corner(p0x + hx, p0y + hy, u0, v1);
                     let pd = corner(p0x + wx + hx, p0y + wy + hy, u1, v1);
                     let (page, table) = (rec(6), rec(7));
+                    // the depth of the point it stands at, all over (it faces the camera)
+                    let z = at.get(&(w(3) as i32, w(4) as i32)).map_or(0.0, |&z| z as f32);
+                    let [pa, pb, pc, pd] = [pa, pb, pc, pd].map(|v| Vertex { z, ..v });
                     tris.push(Tri { kind: t, v: [pa, pb, pc], page, table });
                     tris.push(Tri { kind: t, v: [pb, pc, pd], page, table });
                 }
                 _ => missing(t),
+            }
+        }
+        let near = m.rd32(NEAR.at()) as i32 as f32;
+        for tri in &mut tris {
+            if !matches!(tri.kind, 0x00 | 0x02 | 0x07) {
+                true_depths(tri, &at, near);
             }
         }
         Scene { tris, clip }

@@ -171,6 +171,12 @@ static FRACS: Mutex<Option<HashMap<u32, [f64; 3]>>> = Mutex::new(None);
 /// the points (1/4096), so objects with a fraction of their own are put into the view with
 /// the camera moved by it the other way: in runs of the same fraction, the rest at once.
 pub fn objects_to_view(c: &mut Cpu) {
+    put_into_view(c);
+    // the points of this pass, before a later one writes over them
+    crate::gpu::points_made();
+}
+
+fn put_into_view(c: &mut Cpu) {
     let fracs = FRACS.lock().unwrap().take().unwrap_or_default();
     let m = mem();
     let view = m.rd32(VIEW.at());

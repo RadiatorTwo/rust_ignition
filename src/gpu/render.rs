@@ -1,6 +1,6 @@
 //! The GPU's drawing of a list: palette indices into an R8 target of the screen's size.
 
-use super::scene::{Scene, Vertex};
+use super::scene::{Depth, Scene, Vertex};
 use glow::HasContext;
 use std::collections::HashMap;
 use win32::platform::gl::{compile, uniform};
@@ -10,10 +10,14 @@ const VS: &str = r#"
 layout(location = 0) in vec2 pos;
 layout(location = 1) in vec3 uvw;
 layout(location = 2) in vec3 kind;
+layout(location = 3) in vec2 zb;
 uniform vec2 size;
 uniform vec2 shift;
 out vec2 uv;
 flat out vec3 k;
+// 1 / depth, linear on the screen (0: none); the bias
+noperspective out float iz;
+flat out float bias;
 void main() {
     // GL's row k is the screen's row k: read back as the frame buffer has it
     vec2 n = (pos + shift) / size * 2.0 - 1.0;
@@ -21,6 +25,8 @@ void main() {
     gl_Position = vec4(n * uvw.z, 0.0, uvw.z);
     uv = uvw.xy;
     k = kind;
+    iz = zb.x > 0.0 ? 1.0 / zb.x : 0.0;
+    bias = zb.y;
 }
 "#;
 
@@ -29,6 +35,8 @@ uniform sampler2DArray pages;
 uniform sampler2D dst;
 in vec2 uv;
 flat in vec3 k;
+noperspective in float iz;
+flat in float bias;
 out vec4 o;
 int page(int layer, int x, int y) {
     return int(texelFetch(pages, ivec3(x & 255, y & 255, layer), 0).r * 255.0 + 0.5);
@@ -39,8 +47,13 @@ void main() {
     if (k.z >= 0.0) {
         int d = int(texelFetch(dst, ivec2(gl_FragCoord.xy), 0).r * 255.0 + 0.5);
         s = page(int(k.z), d, s);
+        // left as it was (a transparent texel): no depth either, or it would hide what is
+        // drawn behind it later
+        if (s == d) discard;
     }
     o = vec4(float(s) / 255.0, 0.0, 0.0, 1.0);
+    // the depth on a log scale (the game's depths stay below 2^17), less the bias
+    gl_FragDepth = iz > 0.0 ? clamp(log2(1.0 / iz) / 17.0 - bias, 0.0, 1.0) : gl_FragCoord.z;
 }
 "#;
 
@@ -49,6 +62,14 @@ void main() {
 /// of the pixels differed, 3% this way, the rest mostly the perspective the game makes linear
 /// over 16 pixels).
 pub const SHIFT: (f32, f32) = (-0.5, -0.5);
+
+/// How much nearer (relative) than what is drawn a primitive may be and still lose to a later
+/// one, over the whole list: the bias grows with the list's order up to it. Coplanar
+/// primitives keep the game's order, real occlusions (a tree before the ground: 8%) do not.
+const SAME_DEPTH: f32 = 1.01;
+
+/// How much nearer (relative) primitives that are only tested count (`Depth::Test`).
+const TEST_NEARER: f32 = 1.005;
 
 /// The game's 64 KB pages (textures, blend tables) as layers of a texture array, each
 /// uploaded again when its bytes changed.
@@ -171,11 +192,12 @@ fn r8(gl: &glow::Context, w: u32, h: u32) -> glow::Texture {
     }
 }
 
-/// The picture drawn (indices, the screen's first row in GL's first), its framebuffer, and a
-/// copy of it that blending primitives read.
+/// The picture drawn (indices, the screen's first row in GL's first), its framebuffer, its
+/// depth, and a copy of it that blending primitives read.
 struct Target {
     tex: glow::Texture,
     fbo: glow::Framebuffer,
+    depth: glow::Renderbuffer,
     dst: glow::Texture,
     size: (u32, u32),
 }
@@ -200,7 +222,7 @@ impl Renderer {
             gl.bind_vertex_array(Some(vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
             let stride = size_of::<Vertex>() as i32;
-            for (i, n, at) in [(0, 2, 0), (1, 3, 8), (2, 3, 20)] {
+            for (i, n, at) in [(0, 2, 0), (1, 3, 8), (2, 3, 20), (3, 2, 32)] {
                 gl.enable_vertex_attrib_array(i);
                 gl.vertex_attrib_pointer_f32(i, n, glow::FLOAT, false, stride, at);
             }
@@ -241,6 +263,7 @@ impl Renderer {
                     gl.delete_texture(t.tex);
                     gl.delete_texture(t.dst);
                     gl.delete_framebuffer(t.fbo);
+                    gl.delete_renderbuffer(t.depth);
                 }
                 let tex = r8(gl, w, h);
                 let fbo = gl.create_framebuffer().expect("GL framebuffer");
@@ -252,6 +275,20 @@ impl Renderer {
                     Some(tex),
                     0,
                 );
+                let depth = gl.create_renderbuffer().expect("GL renderbuffer");
+                gl.bind_renderbuffer(glow::RENDERBUFFER, Some(depth));
+                gl.renderbuffer_storage(
+                    glow::RENDERBUFFER,
+                    glow::DEPTH_COMPONENT32F,
+                    w as i32,
+                    h as i32,
+                );
+                gl.framebuffer_renderbuffer(
+                    glow::FRAMEBUFFER,
+                    glow::DEPTH_ATTACHMENT,
+                    glow::RENDERBUFFER,
+                    Some(depth),
+                );
                 // cleared once: as the game's frame buffer, the picture keeps what the last
                 // one drew where nothing is drawn (holes in a track's geometry show what was
                 // there, not black)
@@ -260,6 +297,7 @@ impl Renderer {
                 self.target = Some(Target {
                     tex,
                     fbo,
+                    depth,
                     dst: r8(gl, w, h),
                     size: (w, h),
                 });
@@ -268,7 +306,8 @@ impl Renderer {
             // the corners with their pages' layers
             self.pages.next_list();
             self.verts.clear();
-            for tri in &scene.tris {
+            let step = SAME_DEPTH.log2() / 17.0 / scene.tris.len().max(1) as f32;
+            for (n, tri) in scene.tris.iter().enumerate() {
                 let page = if tri.page != 0 { self.pages.layer(gl, tri.page) as f32 } else { 0.0 };
                 let table = if tri.table != 0 {
                     self.pages.layer(gl, tri.table) as f32
@@ -278,6 +317,10 @@ impl Renderer {
                 for mut v in tri.v {
                     v.page = page;
                     v.table = table;
+                    v.bias = n as f32 * step;
+                    if tri.depth() == Depth::Test {
+                        v.bias += TEST_NEARER.log2() / 17.0;
+                    }
                     self.verts.push(v);
                 }
             }
@@ -286,9 +329,13 @@ impl Renderer {
             gl.enable(glow::SCISSOR_TEST);
             gl.scissor(x0, y0, sw, sh);
             gl.disable(glow::BLEND);
-            gl.disable(glow::DEPTH_TEST);
             gl.disable(glow::CULL_FACE);
             gl.color_mask(true, true, true, true);
+            // the depth anew for each list (the picture is kept, see above)
+            gl.depth_mask(true);
+            gl.clear_depth_f32(1.0);
+            gl.clear(glow::DEPTH_BUFFER_BIT);
+            gl.depth_func(glow::LEQUAL);
             gl.use_program(Some(self.prog));
             gl.bind_vertex_array(Some(self.vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vbo));
@@ -321,9 +368,16 @@ impl Renderer {
                 a[0] <= b[2] + 1.0 && b[0] <= a[2] + 1.0 && a[1] <= b[3] + 1.0 && b[1] <= a[3] + 1.0
             };
             // `reads`: the union of the batch's blending triangles' bounds (empty: none)
-            let flush = |from: usize, to: usize, reads: [f32; 4]| {
+            // `depth`: how the batch's triangles meet the depth
+            let flush = |from: usize, to: usize, reads: [f32; 4], depth: Depth| {
                 if to <= from {
                     return;
+                }
+                if depth == Depth::None {
+                    gl.disable(glow::DEPTH_TEST);
+                } else {
+                    gl.enable(glow::DEPTH_TEST);
+                    gl.depth_mask(depth == Depth::Write);
                 }
                 let rx0 = (reads[0].floor() as i32 - 1).max(x0);
                 let ry0 = (reads[1].floor() as i32 - 1).max(y0);
@@ -351,11 +405,19 @@ impl Renderer {
             };
             let mut boxes: Vec<[f32; 4]> = Vec::new();
             let (mut start, mut reads) = (0, NONE);
+            let mut depth = scene.tris.first().map_or(Depth::None, |t| t.depth());
             for (k, tri) in scene.tris.iter().enumerate() {
                 let b = bbox(tri);
+                // a batch is drawn with the depth test or without
+                if tri.depth() != depth {
+                    flush(start, k, reads, depth);
+                    (start, reads) = (k, NONE);
+                    boxes.clear();
+                    depth = tri.depth();
+                }
                 if tri.table != 0 {
                     if boxes.iter().any(|o| overlap(o, &b)) {
-                        flush(start, k, reads);
+                        flush(start, k, reads, depth);
                         (start, reads) = (k, NONE);
                         boxes.clear();
                     }
@@ -363,7 +425,9 @@ impl Renderer {
                 }
                 boxes.push(b);
             }
-            flush(start, scene.tris.len(), reads);
+            flush(start, scene.tris.len(), reads, depth);
+            gl.disable(glow::DEPTH_TEST);
+            gl.depth_mask(true);
             // the picture into the frame buffer, row for row as it has them
             gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
             gl.pixel_store_i32(glow::PACK_ROW_LENGTH, pitch as i32);

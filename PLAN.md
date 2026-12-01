@@ -95,6 +95,35 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
   under them, so the picture is read back before the HUD (a key colour and compositing at the
   present made the speedometer's background green). Only the lists from race_draw's 3D
   (0x437b50, 0x437dbf) go to the GPU: the HUD's markers are lists too, drawn after the HUD.
+- Depth (GPU renderer only; recomp_kit GUIDE: a depth buffer when the game has none): the
+  game sorts faces by one key each (0x44bb90: [0x50dd1c], into 0x1770 buckets), so a near
+  tree's lower part lay under the ground drawn after it (tree z 2084, ground 2252 at that
+  pixel; the original too). Faces with a key up to 720 are perspective (0x14/0x15, z per
+  corner), farther ones affine (0x11/0x12, none), and between 480 and 720 the game pulls a
+  face's z toward its mean (its fade to affine: the user still saw faces fight). The builders
+  copy each corner's x, y from the view's points ([0x63c5ec], 12 bytes x, y, z, count
+  [[0x63c5f0] + 0x5c]), so every corner takes its point's true z (a few far triangles have
+  a corner without one: the mean of the others), sprites and dots the z of the point they
+  stand at. Depth test on log2 z, 1/z linear on the screen; a bias by the list's order (1%
+  over a whole list) keeps the game's order at about the same depth; blend-table texels
+  that leave the destination as it is (transparent) are discarded. The software renderer
+  keeps the original's sorting.
+  The user then saw the car vanish, under its tyre marks, its shadow flicker: a frame
+  projects in several passes into the same point buffer, so at the list the car's points
+  were written over (found nowhere in memory) and the car had no depth; what came after it
+  passed the ground's depth over it. The points are now kept after each pass (hook
+  0x449e70, `gpu::points_made`). Points nearer than [0x50ddfc] (40, behind the camera too) are
+  put at that depth: a triangle with such a corner has no true depth and is drawn without.
+  Flat blended triangles (0x13: shadows, tyre marks; flat objects just over the ground) are
+  tested only, 0.5% nearer, and write none.
+- Open: geometry near the camera at the picture's edge breaks up (user, rand.txt, a rock
+  beside the road before the bridge, software renderer too). The game has no near plane
+  clipping: the transforms (0x449e70 inline, 0x44a900, 0x44a3d0, 0x44ae20) project with
+  z = [0x50ddfc] (view +0x88 * 4, 40) + depth, at least [0x50ddfc]; a point behind the camera
+  is put at that depth, far off on its side, and its faces are drawn stretched or dropped
+  (0x44bb90 drops a face with all corners beyond one edge). Its true depth is lost there.
+  Plan: the camera space depth of each point kept by our own transform (or hooks around the
+  game's), and faces crossing the plane clipped in the GPU renderer.
 - Measuring with the replay: the test window's monitor changes between runs (2560x1440 or
   1920x1023), and the replay is not exact (its savestate does not load): compare within one
   run (`RUSTIGNITION_GPU_CHECK` draws both). A row added to an F10 page moves the rows the

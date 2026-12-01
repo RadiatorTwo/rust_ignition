@@ -6,7 +6,9 @@
 //! list's header: [0] the primitives (a null-terminated array of pointers), [4] the target
 //! buffer, [0xc] a colour table, [0x10..0x1c] the clip rectangle (x0, y0, x1, y1, inclusive
 //! pixels). The primitives are in screen space (24.8 fixed point) and in drawing order (back
-//! to front), so the GPU draws them in the same order, without a depth buffer (`scene.rs`).
+//! to front, sorted by one depth per face: wrong in places). The GPU draws them in the same
+//! order with a depth buffer of its own, the depths from the game's projected points
+//! (`scene.rs`, `render.rs`).
 //!
 //! The GPU draws palette indices, as the game does: textures and blend tables are the game's
 //! own 64 KB pages (256 x 256 bytes), uploaded as they are (`render.rs`). A blending
@@ -64,6 +66,14 @@ pub fn list_race(c: &mut Cpu) {
 
 pub fn list_other(c: &mut Cpu) {
     list(c, LIST_OTHER)
+}
+
+/// A pass of the renderer has projected its points (`pictures::objects_to_view`): kept for the
+/// depth of the list's corners.
+pub fn points_made() {
+    if GPU.get() {
+        scene::points_made();
+    }
 }
 
 fn list(c: &mut Cpu, original: Us) {
