@@ -116,14 +116,54 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
   put at that depth: a triangle with such a corner has no true depth and is drawn without.
   Flat blended triangles (0x13: shadows, tyre marks; flat objects just over the ground) are
   tested only, 0.5% nearer, and write none.
-- Open: geometry near the camera at the picture's edge breaks up (user, rand.txt, a rock
-  beside the road before the bridge, software renderer too). The game has no near plane
-  clipping: the transforms (0x449e70 inline, 0x44a900, 0x44a3d0, 0x44ae20) project with
-  z = [0x50ddfc] (view +0x88 * 4, 40) + depth, at least [0x50ddfc]; a point behind the camera
-  is put at that depth, far off on its side, and its faces are drawn stretched or dropped
-  (0x44bb90 drops a face with all corners beyond one edge). Its true depth is lost there.
-  Plan: the camera space depth of each point kept by our own transform (or hooks around the
-  game's), and faces crossing the plane clipped in the GPU renderer.
+- Geometry near the camera broke up (user, rand.txt: the rock beside the road before the
+  bridge, both renderers). The transforms (0x449e70 inline, 0x44a900, 0x44a3d0, 0x44ae20)
+  project at z = [0x50ddfc] (view +0x88 * 4 = 40, the camera's distance from the eye) +
+  depth and put nearer points at z = 40, far off on their side: faces stretched, turned away
+  or off an edge. And every builder dropped faces whose corners' z add up to 600 or less
+  (lines: 400): nothing within ~200 of the eye was drawn, holes to what lay behind. Now
+  (`clip.rs`) the transforms keep the true z (code patches), the builders take any depth,
+  and the face dispatcher 0x44c1f0 is hooked: an object with a point nearer than 40 gets a
+  mesh and points of its own (in a ring at 0x41000000) with those faces cut in camera space
+  (X = (x - centre) * z) at z = 5 and at the picture's rectangle + 64 pixels. A clip
+  plane at 40 itself cut the rock open. Measured with frame buffer dumps per logic frame
+  (screenshots are by wall time and never match between runs): the rock's holes closed.
+  Faces are records in the mesh after the vertices: type byte, point indices +4.., textured
+  ones (0x11..0x17 but 0x14, 0x2c bytes) u, v per corner at +0x10, the page at +0x28; the
+  builders run by type through 0x49c8e0, types without one (0x44b560) end the object. A
+  builder reads the next record's type before it counts the last face off: a mesh at the
+  ring's very end crashed (read at 0x41800000); each mesh has a record's room after it.
+- A rock's large face was still missing (user, poly.txt: the picture behind it showed). The
+  builders test a face's side with 32-bit products of its corners' places, (y1 - y0) (x2 -
+  x1) + (y2 - y1) (x0 - x1): the textured ones in 1/16 pixels (`sar 4`), the flat ones
+  (0x44b770, 0x44b980, 0x44cf00) in 1/256. A face reaching far off the picture overflows
+  them (at 2160 rows far more often than at 600): measured 74..77 faces a pass drawn or
+  dropped wrongly. `clip.rs` now also takes such faces: cut at the picture's rectangle + 64
+  pixels, dropped when turned away (exact sum), halved in camera space while each product can
+  reach 2^30; afterwards none wrong. The new points lie in the ring at an index from the
+  object's own points (the builders take points + 12 * index in 32 bits), so an object's
+  points are not copied. ~70 us a pass where the car stood at the rock (~350 faces near the
+  eye, ~100 large), objects with neither are passed by after a look at their points' extent.
+  The replay of poly.txt went elsewhere from ~3 s into the race on (made with the earlier
+  build): the place itself not seen again; the user saw it fixed.
+- A short dark flicker at a bend (user, flacker.txt, both laps): for one picture between
+  logic frames a band over the top third. Found by the brightness of every picture (a picture
+  15% darker than its neighbours, then that picture and the faces cut in it written out).
+  Corners at the eye's plane: z is whole units (the sum shifted by 16; 0.72 kept as 1), and
+  0x44a3d0 (focal length above 300, always in the port) stores x = cx + 4 * (X / z), which
+  overflows 32 bits at |z| ~ 1 far off on the side. Such a corner lay anywhere, and the
+  ground's large faces with it covered the picture. Now a still object's (not turned) points
+  nearer than 40 are computed exactly in camera space from the camera's doubles, the object's
+  place, the vertex and the matrix 0x4cdc60 (rows X, Y, depth), times 4 for 0x44a3d0; checked
+  against the game's z (whole units) before use. Four replays: no such picture (before: 1..6
+  a run). Turned objects (cars) still use the game's points.
+- Replays: F11 while recording saves the whole game at the next logic frame (`checkpoint`
+  item, `rec.txt.<ms>.state`), the replay loads it there (`input_clock::checkpoint`, called
+  by `frames::time_step`). Checkpoints were sometimes missed: 166 ms without a logic frame
+  (a savestate loaded, a busy computer) counted as leaving the race's loop, the time went over
+  to the real one and every later item moved. The loop now reports itself
+  (`input_clock::alive`, each step and picture); three replays at once loaded all.
+  Open: the rear view and the replay's cameras with the clipping not looked at yet.
 - Measuring with the replay: the test window's monitor changes between runs (2560x1440 or
   1920x1023), and the replay is not exact (its savestate does not load): compare within one
   run (`RUSTIGNITION_GPU_CHECK` draws both). A row added to an F10 page moves the rows the

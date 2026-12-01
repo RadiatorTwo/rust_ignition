@@ -338,6 +338,22 @@ fn scripted(input: &mut VecDeque<Input>) {
     }
 }
 
+/// The times of the script's `checkpoint` items.
+pub fn script_checkpoints() -> &'static [u64] {
+    static AT: OnceLock<Vec<u64>> = OnceLock::new();
+    AT.get_or_init(|| {
+        script_text()
+            .lines()
+            .map(|l| l.split('#').next().unwrap_or(""))
+            .flat_map(str::split_whitespace)
+            .filter_map(|item| match item.split_once(':')? {
+                (t, "checkpoint") => t.parse().ok(),
+                _ => None,
+            })
+            .collect()
+    })
+}
+
 /// The script's `n`-th `sync` item (0 the first), if it has one: its time and its value
 /// (`sync@hex`, the game's state there; 0 without).
 pub fn script_sync(n: usize) -> Option<(u64, u32)> {
@@ -457,6 +473,8 @@ fn parse_script(text: &str) -> VecDeque<(u64, Input)> {
             ev.push((t, Input::Close));
         } else if what == "sync" || what.starts_with("sync@") {
             ev.push((t, Input::Sync));
+        } else if what == "checkpoint" {
+            // a savestate to load then (`input_clock::checkpoint`)
         } else if what == "blur" || what == "focus" {
             ev.push((t, Input::Focus(what == "focus")));
         } else if let Some(k) = super::cheats::find(what) {

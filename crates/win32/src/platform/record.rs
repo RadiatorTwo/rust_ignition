@@ -11,12 +11,16 @@
 //! uses). Repeats of a held key are not written (the hold is).
 //!
 //! F11 marks a moment: a comment line with the time, and the picture shown is written to
-//! `file.txt.<ms>.png`. F11 does not reach the game while recording.
+//! `file.txt.<ms>.png`. In a game that reports its logic frames (`input_clock::checkpoint`) it
+//! also saves the whole game at the next one (`file.txt.<ms>.state`, a `checkpoint` item): a
+//! replay loads it there and is where the recording was from then on, also when it went
+//! elsewhere before (made with another build). F11 does not reach the game while recording.
 
 use super::log;
 use super::window::Input;
 use std::io::Write;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The pad's controls (`dinput::CONTROLS`).
 const PAD_CONTROLS: usize = 20;
@@ -249,10 +253,26 @@ pub fn pad(v: &[f32; PAD_CONTROLS]) {
     write(f, lines);
 }
 
-/// F11: a mark (a comment) and the path for a picture of what is shown.
+/// F11 asked for a checkpoint (saved at the next logic frame).
+static CHECKPOINT: AtomicBool = AtomicBool::new(false);
+
+/// Whether F11 asked for a checkpoint since the last call.
+pub fn take_checkpoint() -> bool {
+    CHECKPOINT.swap(false, Ordering::Relaxed)
+}
+
+/// A checkpoint saved at `t` ms (`input_clock::checkpoint`).
+pub fn checkpoint(t: u64) {
+    let mut r = RECORD.lock().unwrap();
+    let Some(f) = r.as_mut() else { return };
+    write(f, vec![format!("{t}:checkpoint")]);
+}
+
+/// F11: a mark (a comment) and the path for a picture of what is shown; a checkpoint asked for.
 pub fn mark() -> Option<String> {
     let mut r = RECORD.lock().unwrap();
     let f = r.as_mut()?;
+    CHECKPOINT.store(true, Ordering::Relaxed);
     let ms = now();
     let _ = writeln!(f.file, "# mark {ms} ms");
     let _ = f.file.flush();

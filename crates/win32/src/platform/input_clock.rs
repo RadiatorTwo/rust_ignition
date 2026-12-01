@@ -149,6 +149,44 @@ pub fn start(c: &mut recomp::rt::Cpu) {
     }
 }
 
+/// A logic frame's start in a level, between two frames of its logic (as at `start`), every
+/// frame: F11 while recording saves the whole game here (`rec.txt.<ms>.state` and a
+/// `checkpoint` item, `record::mark`); a replay loads it at the item's time, the same frame.
+/// Whether a savestate was loaded (what the port holds of the frames before is then stale).
+pub fn checkpoint(c: &mut recomp::rt::Cpu) -> bool {
+    let ms = ms();
+    let state = |file: &str| std::path::PathBuf::from(format!("{file}.{ms:06}.state"));
+    if let Some(file) = super::record::path() {
+        if super::record::take_checkpoint() && super::savestate::save_to(c, &state(&file)) {
+            super::record::checkpoint(ms);
+        }
+        alive();
+        return false;
+    }
+    // once at its time
+    static LOADED: Mutex<Option<u64>> = Mutex::new(None);
+    let Some(file) = super::window::script_file() else {
+        return false;
+    };
+    if !super::window::script_checkpoints().contains(&ms)
+        || LOADED.lock().unwrap().replace(ms) == Some(ms)
+    {
+        return false;
+    }
+    let loaded = super::savestate::load_from(c, &state(&file));
+    alive();
+    loaded
+}
+
+/// The game is still in its logic loop (a picture between its frames, a step that waits for
+/// the next): a stall of the computer (a savestate loaded, a slow picture) is not taken for
+/// leaving it, which turned the time to the real one and moved every later item of a replay.
+pub fn alive() {
+    if let Some(s) = STATE.lock().unwrap().as_mut().filter(|s| s.logic.is_some()) {
+        s.at = Instant::now();
+    }
+}
+
 /// Starts the game reported so far (a replay holds the items after its n-th `sync` item
 /// until n starts).
 pub fn syncs() -> usize {

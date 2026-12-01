@@ -83,7 +83,10 @@ boundaries (`data/functions.json`) and our notes by address (`data/symbols.txt`)
   `target/release/rust_ignition.exe game_files/Ignition/IGN_WIN.EXE`.
 - Test runs always with `RUSTIGNITION_BACKGROUND=1` (the user keeps working on the main monitor).
 - To reach a place in a race, let the user record (`RECORD`) and replay it: a hand-made
-  script never gets there. Replays run with the settings they were made with (the user's
+  script never gets there. A replay drifts from the recording (the more, the more the build
+  changed since): F11 while recording also saves the whole game at the next logic frame
+  (`rec.txt.<ms>.state`, a `checkpoint` item), the replay loads it there. Ask for F11 shortly
+  before the place. Replays run with the settings they were made with (the user's
   `ign_win.btz`: copy the current file right before each run, put that copy back after it;
   never an older backup, the user changes settings between runs). Recordings belong in the scratchpad.
 - Screenshots into the scratchpad (`RUSTIGNITION_SHOT=<dir>/s{t}.png`), never into the repo.

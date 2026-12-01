@@ -181,6 +181,7 @@ pub fn time_step(c: &mut Cpu) {
     if return_address(c) != AFTER_RACE_STEP.at() || !logic_runs() {
         return call_original(c, TIME_STEP.at());
     }
+    input_clock::alive();
     let new = LAST
         .lock()
         .unwrap()
@@ -192,6 +193,9 @@ pub fn time_step(c: &mut Cpu) {
         // a recording's start: the whole game saved, or loaded in a replay
         input_clock::start(c);
         *RACE_CLOCK.lock().unwrap() = mem().rd32(CLOCK_SUM.at());
+    } else if input_clock::checkpoint(c) {
+        // a replay's checkpoint loaded: the objects stand elsewhere than in the last frame
+        crate::pictures::forget();
     }
     LOGIC.frame(|| picture(c), &PACER, frame_limit::min_period());
     *LAST.lock().unwrap() = Some(Instant::now());
@@ -280,6 +284,7 @@ pub fn race_draw(c: &mut Cpu) {
 /// A picture between logic frames: the race drawn and shown again, everything it changed in
 /// the game's static data put back (no other guest thread runs meanwhile).
 fn picture(c: &mut Cpu) {
+    input_clock::alive();
     let regs = tween::save(c);
     let saved = STATICS.save();
     PICTURE.store(true, Ordering::Relaxed);
