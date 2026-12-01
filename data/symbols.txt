@@ -19,6 +19,7 @@
 0x436990 race_draw  the race drawn into the frame buffer: 3D, then the HUD (argument: the time step as a double)
 0x456c90 flip  through [0x50eb88] (0x45c4b0): IDirectDrawSurface::Flip
 0x446eb0 object_place  an object (0x2a bytes: int place +0xc/+0x10/+0x14, 16-bit turns +0x18.., 4096 a turn) put into the world's grid [0x63b5ec]
+0x449e70 objects_to_view  the visible objects' points into the view [0x63c5f0] (camera place doubles +0/+8/+0x10, whole part and fraction x4096 apart), list [0x63c5cc] count +0x60, out [0x63c5fc], points [0x63c5ec] count +0x5c
 0x446f30 object_move  an object moved (new place and turns), into another grid cell if needed
 0x43ef30 hud_player  ? HUD of a player's view (its rectangle in [0x552ffc] + 0x4c each)
 0x49373c clock_ms  the game's clock in ms, read once per pass

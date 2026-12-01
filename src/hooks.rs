@@ -27,6 +27,7 @@ pub fn all() -> Vec<(u32, Hook)> {
         (crate::frames::FLIP, crate::frames::flip),
         (crate::pictures::OBJECT_PLACE, crate::pictures::object_place),
         (crate::pictures::OBJECT_MOVE, crate::pictures::object_move),
+        (crate::pictures::OBJECTS_TO_VIEW, crate::pictures::objects_to_view),
         (crate::pad::HUMAN_CONTROL, crate::pad::human_control),
         (crate::pad::KEY_DOWN, crate::pad::key_down),
         (crate::pad::CONTROL, crate::pad::control),

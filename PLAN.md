@@ -140,6 +140,17 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
   then runs fixed one-tick steps, then draws (0x436990). Now `frames::time_step` waits on a
   `LogicClock` of 36 Hz (pictures meanwhile) and sets the last step's time [0x603ad0] so the
   step is exactly one tick; the early present is skipped and each drawing is shown at once.
+- The car flickered and looked blurred (user, 2026-12-01): wheels turn more than an eighth of
+  a turn in a logic frame at speed, and such an object was not put between frames at all,
+  its place neither. The wheels jumped against the body. Now only that turn takes the
+  newest value, the place is still interpolated.
+- The car still looked blurred: objects' places are whole units, the camera's are not. Put
+  between frames and rounded, the car stood up to half a unit off, another way each picture
+  (about 8 pixels at 960 rows behind the car, at ~1000 pictures a second a smear). The game
+  takes the camera's fraction into the points (0x449e70: [view] - trunc, times 4096, turned),
+  so `objects_to_view` runs it per run of objects with the same fraction, the camera moved
+  by it the other way. Measured with the user's recording: the car's step against the camera
+  from picture to picture varied by up to 1 unit, now by ~0.01.
 - What the drawing reads: probed by changing one value, drawing again and comparing the
   frame buffer. The car records' doubles are not drawn at all. The renderer draws objects
   (0x2a bytes, int place +0xc.., 16-bit turns +0x18.., 4096 a turn) that the logic places

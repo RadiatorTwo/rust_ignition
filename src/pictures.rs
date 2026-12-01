@@ -24,6 +24,16 @@ pub const OBJECT_PLACE: Us = Us(0x446eb0);
 /// An object moved (argument: a record with the object at +0, its new place and turn after).
 pub const OBJECT_MOVE: Us = Us(0x446f30);
 
+/// The visible objects' points into the view (cdecl, no arguments): the view [0x63c5f0]
+/// (its camera's place, doubles at +0, +8, +0x10), its visible objects (count +0x60, list
+/// [0x63c5cc]), per object 8 bytes at [0x63c5fc] (its model and its points), the points (12
+/// bytes each) from [0x63c5ec] on, their count at +0x5c.
+pub const OBJECTS_TO_VIEW: Us = Us(0x449e70);
+const VIEW: Us = Us(0x63c5f0);
+const VISIBLE: Us = Us(0x63c5cc);
+const VISIBLE_OUT: Us = Us(0x63c5fc);
+const POINTS: Us = Us(0x63c5ec);
+
 /// The players' cameras: a pointer to records of 0xc8 bytes, one a player.
 const CAMERAS: Us = Us(0x5daff4);
 const CAMERA_SIZE: u32 = 0xc8;
@@ -41,7 +51,7 @@ const RADIANS: [u32; 2] = [0x8, 0x28];
 /// The most an object moves in a logic frame to be interpolated (world units): more is a
 /// jump (a car put back on the track).
 const MAX_STEP: i64 = 400;
-/// The most an object turns in a logic frame (of 4096).
+/// The most an object turns in a logic frame (of 4096) to have that turn interpolated.
 const MAX_TURN: i32 = 512;
 
 /// Objects placed or moved by the logic since the last logic frame was noted.
@@ -151,26 +161,96 @@ pub fn noted(frame: u64) {
     *s = Some(State { objects, cameras });
 }
 
+/// What the places of objects put between frames lack to the exact ones, while a picture is
+/// drawn (`objects_to_view`).
+static FRACS: Mutex<Option<HashMap<u32, [f64; 3]>>> = Mutex::new(None);
+
+/// Objects' places are whole units, the camera's are not: an object put between frames in
+/// whole units stood up to half a unit off, another way each picture (the car shook against
+/// the road by several pixels and looked blurred). The game takes the camera's fraction into
+/// the points (1/4096), so objects with a fraction of their own are put into the view with
+/// the camera moved by it the other way: in runs of the same fraction, the rest at once.
+pub fn objects_to_view(c: &mut Cpu) {
+    let fracs = FRACS.lock().unwrap().take().unwrap_or_default();
+    let m = mem();
+    let view = m.rd32(VIEW.at());
+    let n = if view == 0 { 0 } else { m.rd32(view + 0x60) };
+    let list = m.rd32(VISIBLE.at());
+    let frac_of = |k: u32| {
+        fracs
+            .get(&m.rd32(list + 4 * k))
+            .copied()
+            .unwrap_or([0.0; 3])
+    };
+    if fracs.is_empty() || (0..n).all(|k| frac_of(k) == [0.0; 3]) {
+        *FRACS.lock().unwrap() = Some(fracs);
+        return call_original(c, OBJECTS_TO_VIEW.at());
+    }
+    let (out, points) = (m.rd32(VISIBLE_OUT.at()), m.rd32(POINTS.at()));
+    let cam: [f64; 3] = std::array::from_fn(|k| rd64(view + 8 * k as u32));
+    let esp = c.r[ESP];
+    let mut done = 0;
+    let mut k = 0;
+    while k < n {
+        let f = frac_of(k);
+        let mut end = k + 1;
+        while end < n && frac_of(end) == f {
+            end += 1;
+        }
+        m.wr32(VISIBLE.at(), list + 4 * k);
+        m.wr32(VISIBLE_OUT.at(), out + 8 * k);
+        m.wr32(POINTS.at(), points + 12 * done);
+        m.wr32(view + 0x60, end - k);
+        for j in 0..3 {
+            wr64(view + 8 * j as u32, cam[j] - f[j]);
+        }
+        // the original returns to our copy of the return address
+        c.r[ESP] = esp - 4;
+        m.wr32(esp - 4, m.rd32(esp));
+        call_original(c, OBJECTS_TO_VIEW.at());
+        c.r[ESP] = esp;
+        done += m.rd32(view + 0x5c);
+        k = end;
+    }
+    m.wr32(VISIBLE.at(), list);
+    m.wr32(VISIBLE_OUT.at(), out);
+    m.wr32(POINTS.at(), points);
+    m.wr32(view + 0x60, n);
+    m.wr32(view + 0x5c, done);
+    for j in 0..3 {
+        wr64(view + 8 * j as u32, cam[j]);
+    }
+    c.r[ESP] += 4;
+    *FRACS.lock().unwrap() = Some(fracs);
+}
+
 /// Out of the race: nothing to interpolate from.
 pub fn forget() {
     MOVED.lock().unwrap().clear();
     *STATE.lock().unwrap() = None;
 }
 
-/// An object's pose at `t` of the way from `a` to `b`; None for a jump.
-fn mix_pose(a: &Pose, b: &Pose, t: f64) -> Option<Pose> {
+/// An object's pose at `t` of the way from `a` to `b` and what its place lacks to the exact
+/// one (whole units: -0.5..0.5 each); None for a jump of its place.
+fn mix_pose(a: &Pose, b: &Pose, t: f64) -> Option<(Pose, [f64; 3])> {
     let d: [i64; 3] = std::array::from_fn(|k| b.at[k] as i64 - a.at[k] as i64);
     if d.iter().any(|v| v.abs() > MAX_STEP) {
         return None;
     }
-    let at = std::array::from_fn(|k| a.at[k] + (d[k] as f64 * t).round() as i32);
+    let exact: [f64; 3] = std::array::from_fn(|k| d[k] as f64 * t);
+    let at = std::array::from_fn(|k| a.at[k] + exact[k].round() as i32);
+    let frac = std::array::from_fn(|k| exact[k] - exact[k].round());
     let mut turn = [0i16; 3];
     for k in 0..3 {
         let (x, y) = (a.turn[k] as i32, b.turn[k] as i32);
         // the short way: a turn of 4096 (and the 16 bits' own wrap) left out
         let d = (y - x + 2048).rem_euclid(4096) - 2048;
         if d.abs() > MAX_TURN {
-            return None;
+            // a wheel at speed (more than an eighth of a turn a frame): which way it turned
+            // cannot be told, so it shows the newest turn. The place is still put between
+            // (taking the whole pose made wheels jump against the body: the car flickered)
+            turn[k] = b.turn[k];
+            continue;
         }
         let v = x + (d as f64 * t).round() as i32;
         // in the range the two values are in: 0..4095 stays there
@@ -180,7 +260,7 @@ fn mix_pose(a: &Pose, b: &Pose, t: f64) -> Option<Pose> {
             v as i16
         };
     }
-    Some(Pose { at, turn })
+    Some((Pose { at, turn }, frac))
 }
 
 /// A camera at `t` of the way from `a` to `b`: turns the short way, a field that jumped
@@ -224,6 +304,7 @@ pub static MIXED: AtomicU64 = AtomicU64::new(0);
 pub fn draw(alpha: Option<u32>, f: impl FnOnce()) {
     let mut objects = Vec::new();
     let mut cams = Vec::new();
+    let mut fracs = HashMap::new();
     if let Some(alpha) = alpha {
         let t = alpha as f64 / 256.0;
         let s = STATE.lock().unwrap();
@@ -236,9 +317,12 @@ pub fn draw(alpha: Option<u32>, f: impl FnOnce()) {
                 if now != h.cur {
                     continue;
                 }
-                if let Some(p) = mix_pose(&prev, &h.cur, t) {
+                if let Some((p, frac)) = mix_pose(&prev, &h.cur, t) {
                     write_pose(o, &p);
                     objects.push((o, now));
+                    if frac != [0.0; 3] {
+                        fracs.insert(o, frac);
+                    }
                 }
             }
             for (&c, h) in &s.cameras {
@@ -263,15 +347,17 @@ pub fn draw(alpha: Option<u32>, f: impl FnOnce()) {
             .unwrap()
             .as_ref()
             .and_then(|s| s.objects.keys().min().copied())
-            .map_or(0, |o| read_pose(o).at[0]);
+            .map_or(0.0, |o| read_pose(o).at[0] as f64 + fracs.get(&o).map_or(0.0, |f| f[0]));
         let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
-        let _ = writeln!(f, "{t:.3} {} {cam:.3} {obj}", alpha.unwrap_or(999));
+        let _ = writeln!(f, "{t:.3} {} {cam:.3} {obj:.3}", alpha.unwrap_or(999));
     }
     DRAWN.fetch_add(1, Ordering::Relaxed);
     MIXED.fetch_add(objects.len() as u64, Ordering::Relaxed);
+    *FRACS.lock().unwrap() = Some(fracs);
     DRAWING.store(true, Ordering::Relaxed);
     f();
     DRAWING.store(false, Ordering::Relaxed);
+    *FRACS.lock().unwrap() = None;
     for (o, p) in objects {
         write_pose(o, &p);
     }
