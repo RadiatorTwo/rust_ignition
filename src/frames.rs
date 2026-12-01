@@ -69,7 +69,7 @@ pub const FLIP: Us = Us(0x456c90);
 const RATE: u32 = 36;
 
 /// The game's static data (.data) put back after each picture. The frame buffer, left as the
-/// picture drew it, is no longer in it (`wide::FRAME_BUFFER`).
+/// picture drew it, is no longer in it (`screen::FRAME_BUFFER`).
 static STATICS: Statics = Statics {
     range: (0x47c000, 0x64bf80),
     left: &[],

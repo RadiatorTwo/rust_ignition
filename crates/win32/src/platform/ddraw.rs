@@ -68,6 +68,8 @@ struct DirectDraw {
     /// display mode set by SetDisplayMode (fullscreen)
     mode: Option<(u32, u32, u32)>,
     primary: u32,
+    /// what the next flip shows instead of the back buffer (`flip_from`): bytes, pitch
+    flip_from: Option<(u32, u32)>,
 }
 
 static DD: Mutex<DirectDraw> = Mutex::new(DirectDraw {
@@ -76,7 +78,28 @@ static DD: Mutex<DirectDraw> = Mutex::new(DirectDraw {
     clippers: BTreeMap::new(),
     mode: None,
     primary: 0,
+    flip_from: None,
 });
+
+/// A game that keeps its picture in a frame buffer of its own and copies it whole into the
+/// back buffer before each flip can skip the copy (3.7 MB at 2560x1440): when `pixels` is the
+/// back buffer of the primary (as Lock gave it) and the picture (8 bits, rows `pitch` apart
+/// from `src`) is the back buffer's size, the next flip shows it from there and this is true.
+/// The back buffer keeps what it held.
+pub fn flip_from(pixels: u32, src: u32, pitch: u32, w: u32, h: u32) -> bool {
+    let mut d = dd();
+    let Some(p) = d.surfaces.get(&d.primary) else {
+        return false;
+    };
+    let fits = d
+        .surfaces
+        .get(&p.back)
+        .is_some_and(|b| b.pixels == pixels && b.bpp == 8 && (b.w, b.h) == (w, h));
+    if fits {
+        d.flip_from = Some((src, pitch));
+    }
+    fits
+}
 
 fn dd() -> MutexGuard<'static, DirectDraw> {
     DD.lock().unwrap_or_else(|e| e.into_inner())
@@ -143,9 +166,16 @@ pub fn show_pending() {
 
 /// Show what the window sees of the primary surface.
 fn present(d: &DirectDraw) {
+    present_from(d, None)
+}
+
+/// Show the primary surface, or its picture from `from` (bytes, pitch: `flip_from`).
+fn present_from(d: &DirectDraw, from: Option<(u32, u32)>) {
+    super::sample::start();
     let Some(s) = d.surfaces.get(&d.primary) else {
         return;
     };
+    let (pixels, pitch) = from.unwrap_or((s.pixels, s.pitch));
     let (x0, y0, w, h) = match d.mode {
         Some(_) => (0, 0, s.w as i32, s.h as i32),
         None => {
@@ -158,23 +188,36 @@ fn present(d: &DirectDraw) {
     }
     let m = mem();
     let pal = d.palettes.get(&s.palette);
+    // the whole surface at 8 bits: its indices and the palette to the GPU as they are
+    if let Some(p) = pal.filter(|_| s.bpp == 8 && (x0, y0, w, h) == (0, 0, s.w as i32, s.h as i32))
+    {
+        let px = m.slice(pixels, (pitch * (s.h - 1) + s.w) as usize);
+        if super::window::show_indexed(px, pitch, s.w, s.h, p) {
+            return;
+        }
+    }
     let mut out = vec![0u32; (w * h) as usize];
+    // the columns of the surface the window sees
+    let (xa, xb) = (x0.max(0), (x0 + w).min(s.w as i32));
     for y in 0..h {
         let sy = y + y0;
-        if sy < 0 || sy >= s.h as i32 {
+        if sy < 0 || sy >= s.h as i32 || xa >= xb {
             continue;
         }
-        for x in 0..w {
-            let sx = x + x0;
-            if sx < 0 || sx >= s.w as i32 {
-                continue;
+        let row = &mut out[(y * w + xa - x0) as usize..(y * w + xb - x0) as usize];
+        let a = pixels + sy as u32 * pitch;
+        let n = (xb - xa) as usize;
+        if s.bpp == 8 {
+            let src = m.slice(a + xa as u32, n);
+            match pal {
+                Some(p) => row.iter_mut().zip(src.iter()).for_each(|(o, &i)| *o = p[i as usize]),
+                None => row.fill(0),
             }
-            let a = s.pixels + sy as u32 * s.pitch;
-            out[(y * w + x) as usize] = if s.bpp == 8 {
-                pal.map_or(0, |p| p[m.rd8(a + sx as u32) as usize])
-            } else {
-                to_rgb(m.rd16(a + 2 * sx as u32))
-            };
+        } else {
+            let src = m.slice(a + 2 * xa as u32, 2 * n);
+            for (o, c) in row.iter_mut().zip(src.chunks_exact(2)) {
+                *o = to_rgb(u16::from_le_bytes([c[0], c[1]]));
+            }
         }
     }
     super::window::present(&out, w as u32, h as u32);
@@ -815,7 +858,8 @@ fn s_flip(c: &mut Cpu) -> u32 {
     d.surfaces.get_mut(&this).unwrap().pixels = b;
     d.surfaces.get_mut(&back).unwrap().pixels = a;
     shown();
-    present(&d);
+    let from = d.flip_from.take().filter(|_| this == d.primary);
+    present_from(&d, from);
     OK
 }
 

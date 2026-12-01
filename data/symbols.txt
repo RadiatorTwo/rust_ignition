@@ -5,14 +5,14 @@
 0x420c00 time_step  game time in ticks of 1/36 s since the last logic step (below 1: no step yet)
 0x438030 draw_primitive_list  draws the list at [0x498730] through 0x44f0e9 (hand-written assembly)
 0x440840 draw_car_marker  per car (argument: car number): a polygon (primitive type 0xf) into the frame buffer
-0x44f0e9 primitive_dispatch  assembly: walks a primitive list, jumps by type through the table at 0x4abe10
-0x450693 draw_type_f  ? primitive type 0xf (a triangle)
-0x452800 draw_type_11  textured perspective triangle; with its span code writes the row above the frame buffer
+0x44f0e9 primitive_dispatch  assembly: walks a primitive list (header: [0] the pointers, [4] the target, [0xc] a colour table, [0x10..0x1c] clip x0 y0 x1 y1), jumps by type through the table at 0x4abe10
+0x450693 draw_type_f  primitive type 0xf: flat triangle (x, y, z x3; the colour)
+0x452800 draw_type_11  affine textured triangle (x, y x3 24.8; a record of u, v x3 8.8; the texture page); with its span code writes the row above the frame buffer
 0x40c720 draw_list_b  like 0x438030
 0x45afb0 pool_alloc_zeroed  game's pool allocator, the block cleared
 0x467510 sound_mix  the game's own mixer: writes the DirectSound primary buffer (DSSCL_WRITEPRIMARY)
 0x499abc delta_decode  assembly in .data: a byte-code decoder (jump table at 0x499b95)
-0x563db0 frame_buffer  static 0x77240 bytes (800x610); also addressed one early ([i + 0x563daf]); moved by the port (wide.rs)
+0x563db0 frame_buffer  static 0x77240 bytes (800x610); also addressed one early ([i + 0x563daf]); moved by the port (screen.rs)
 0x412230 frame_tick  per pass of the message loop: the clock read into [0x49373c], then the game's frame 0x4172b0
 0x4172b0 game_frame  menus and race: in a race the time step, the logic (once a tick has passed), present, drawing
 0x43e6c0 present  the frame buffer copied to the back buffer (0x446410) and flipped
@@ -43,3 +43,20 @@
 0x553000 screen_width  the race's screen width in pixels
 0x563c10 screen_height  the race's screen height in pixels
 0x4ba6e0 mode_width  display mode width (then height, bits at +4, +8)
+0x4571b0 sprite_draw  ? a 2D picture into the frame buffer (through [0x50ebbc], called by 0x456d20): HUD
+0x49ca44 row_table  600 row offsets (y * pitch), filled by 0x44f070; moved by the port (screen.rs)
+0x40c740 backdrop_step  a step of an animated backdrop: reads the frames [0x4be630] (loaded by 0x40ca60); called by 0x40a474 as its time runs, with slow pictures before they were loaded (port: skipped until then)
+0x45c1d0 surface_blit  cdecl (source, pitch, x, y, bytes a row, rows, surface record, x, y): rows copied into a DirectDraw surface, locked meanwhile (port: in Rust)
+0x45c530 surface_lock  cdecl (surface record, state): the record +0xc the state, +0x14 the pixels, +0x18 the pitch
+0x45c680 surface_unlock  cdecl (surface record)
+0x4abe10 primitive_types  the dispatch table of 0x44f0e9 by type: 0 fill, 2 dot, 7 sprite, 0xf flat, 0x11/0x12 affine (0x12 blended), 0x13 flat blended, 0x14/0x15 perspective (0x15 blended); blending is table[(source << 8) | destination]
+0x454548 draw_type_0  the clip rectangle filled (the background), its colour from the list's table at (byte +4) << 8 | (word +8) >> 8
+0x453790 draw_type_2  a dot: x, y (24.8), its colour through the blend table (+0xc, +0x10)
+0x455648 draw_type_7  a sprite: a record (anchor, u0 v0 u1 v1, page, blend table) through a 2x2 matrix (16.16), at x, y: two 0x12 triangles
+0x454604 draw_type_13  a flat blended triangle (x, y x3; the colour; the blend table)
+0x4516f0 draw_type_14  a perspective textured triangle (the page; x, y, z x3; u, v x3 8.8; 0x15: the blend table at +0x44); spans by 0x4537dc (the game's hottest code)
+0x4537dc perspective_spans  the perspective spans: a division every 16 pixels, linear between (0x453c33 the inner loop)
+0x44ff60 draw_type_12  an affine textured blended triangle (0x11 and the blend table at +0x24)
+0x437b50 race_draw_world  after race_draw's call of the list wrapper for a view's 3D (also 0x437dbf): the lists the GPU renderer takes
+0x438210 race_start_iris  cdecl (size): the race start's iris, each row blended with a row of the mask [0x553080] (800 wide, row r open r pixels about its middle) through [0x5dfe64]; made for 800 columns (port: in Rust, screen.rs)
+0x469652 asin  MSVC _CIasin

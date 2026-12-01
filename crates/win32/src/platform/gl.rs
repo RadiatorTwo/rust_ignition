@@ -789,3 +789,148 @@ pub fn set_vsync(on: bool) {
 pub fn set_swap_interval(n: u32) {
     VSYNC.store(n, std::sync::atomic::Ordering::Relaxed);
 }
+
+const INDEXED_VS: &str = r#"
+void main() {
+    vec2 c = vec2(gl_VertexID & 1, gl_VertexID >> 1);
+    gl_Position = vec4(c * 2.0 - 1.0, 0.0, 1.0);
+}
+"#;
+
+const INDEXED_FS: &str = r#"
+uniform sampler2D idx;
+uniform sampler2D pal;
+uniform int rows;
+out vec4 color;
+void main() {
+    // the picture's first row at the bottom, as rendered textures have it
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    p.y = rows - 1 - p.y;
+    int i = int(texelFetch(idx, p, 0).r * 255.0 + 0.5);
+    // palette entries are 0RGB words: their bytes are B G R 0
+    color = vec4(texelFetch(pal, ivec2(i, 0), 0).bgr, 1.0);
+}
+"#;
+
+/// 8-bit frames (DirectDraw with a palette) made into pictures on the GPU: the indices and the
+/// palette are uploaded (a quarter of the bytes of 0RGB words, and no lookup per pixel on the
+/// CPU), and a pass looks each pixel up into a texture of its own, first row at the bottom as
+/// rendered textures have it (`window::show_texture`). One per context: framebuffers and
+/// vertex arrays are not shared.
+pub struct Indexed {
+    prog: glow::Program,
+    vao: glow::VertexArray,
+    fbo: glow::Framebuffer,
+    idx: glow::Texture,
+    pal: glow::Texture,
+    out: glow::Texture,
+    size: (u32, u32),
+    palette: Vec<u32>,
+}
+
+impl Indexed {
+    pub fn new(gl: &glow::Context) -> Indexed {
+        unsafe {
+            Indexed {
+                prog: compile(gl, INDEXED_VS, INDEXED_FS),
+                vao: gl.create_vertex_array().expect("GL vertex array"),
+                fbo: gl.create_framebuffer().expect("GL framebuffer"),
+                idx: texture(gl, false),
+                pal: texture(gl, false),
+                out: texture(gl, false),
+                size: (0, 0),
+                palette: Vec::new(),
+            }
+        }
+    }
+
+    /// The picture of `w` x `h` indices (rows `pitch` bytes apart) through `palette` (256 0RGB
+    /// words): a texture of this context's, valid until the next call.
+    pub fn convert(
+        &mut self,
+        gl: &glow::Context,
+        px: &[u8],
+        pitch: u32,
+        w: u32,
+        h: u32,
+        palette: &[u32],
+    ) -> glow::Texture {
+        unsafe {
+            gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+            gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, pitch as i32);
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.idx));
+            let data = glow::PixelUnpackData::Slice(Some(px));
+            if self.size == (w, h) {
+                gl.tex_sub_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    0,
+                    0,
+                    w as i32,
+                    h as i32,
+                    glow::RED,
+                    glow::UNSIGNED_BYTE,
+                    data,
+                );
+            } else {
+                gl.tex_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    glow::R8 as i32,
+                    w as i32,
+                    h as i32,
+                    0,
+                    glow::RED,
+                    glow::UNSIGNED_BYTE,
+                    data,
+                );
+                gl.bind_texture(glow::TEXTURE_2D, Some(self.out));
+                gl.tex_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    glow::RGBA8 as i32,
+                    w as i32,
+                    h as i32,
+                    0,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelUnpackData::Slice(None),
+                );
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.fbo));
+                gl.framebuffer_texture_2d(
+                    glow::FRAMEBUFFER,
+                    glow::COLOR_ATTACHMENT0,
+                    glow::TEXTURE_2D,
+                    Some(self.out),
+                    0,
+                );
+                self.size = (w, h);
+            }
+            gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, 0);
+            gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
+            if self.palette.as_slice() != palette {
+                self.palette = palette.to_vec();
+                self.palette.resize(256, 0);
+                upload(gl, self.pal, &self.palette, 256, 1);
+            }
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.fbo));
+            gl.viewport(0, 0, w as i32, h as i32);
+            gl.disable(glow::SCISSOR_TEST);
+            gl.disable(glow::BLEND);
+            gl.disable(glow::DEPTH_TEST);
+            gl.color_mask(true, true, true, true);
+            gl.use_program(Some(self.prog));
+            gl.bind_vertex_array(Some(self.vao));
+            gl.active_texture(glow::TEXTURE1);
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.pal));
+            gl.active_texture(glow::TEXTURE0);
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.idx));
+            gl.uniform_1_i32(uniform(gl, self.prog, "idx").as_ref(), 0);
+            gl.uniform_1_i32(uniform(gl, self.prog, "pal").as_ref(), 1);
+            gl.uniform_1_i32(uniform(gl, self.prog, "rows").as_ref(), h as i32);
+            gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+        }
+        self.out
+    }
+}

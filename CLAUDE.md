@@ -50,13 +50,18 @@ boundaries (`data/functions.json`) and our notes by address (`data/symbols.txt`)
   are `ign_win.btz` next to the EXE (1431 bytes, binary). Without it the game starts at the
   language selection. `Default.fil` only holds "Ignition version 6.53 initiated".
 - Game resolution up to 800x600 (index [0x552fc0]); the static frame buffer 0x563db0 (0x77240
-  bytes) is moved to 0xc01000 (`wide.rs`, `Game::moved_data`: every relocated address in it
-  rewritten before compiling), room for 1400x600. Widescreen (Hor+): in 800x600 a race is
-  600 x aspect wide (at most 1400, the renderer's limit); menus stay 4:3.
+  bytes) is moved to 0xc01000 (`screen.rs`, `Game::moved_data`: every relocated address in it
+  rewritten before compiling) at 0x40010000, the row table 0x49ca44 to 0x40000000, the
+  renderer's limits patched (`screen.rs`): in 800x600 a race has the chosen rows (up to 2160)
+  and columns for the window's aspect (Hor+, at most 5120); menus stay as they are.
 - Logic: the clock 0x412460 (QPC, ms), the time step 0x420c00 in ticks of 1/36 s. The race's
   logic runs at a fixed 36 a second with interpolated pictures in between (`frames.rs`,
   `pictures.rs`, PLAN "Learned"). Every flip is paced (F10: VSync, Max FPS).
 - Renderer: DirectDraw only, a software renderer in hand-written assembly. No Glide, no D3D.
+  The port has a GPU renderer for the race's 3D (`src/gpu/`, F10 page Renderer, off by
+  default): the game's primitive lists drawn by OpenGL in palette indices, read back into the
+  frame buffer before the HUD. `RUSTIGNITION_GPU=1` turns it on for a test run,
+  `RUSTIGNITION_GPU_CHECK=<dir>` draws both and compares them.
 - Code outside executable sections (`Game::code_in_data`): a decoder at 0x499abc..0x499b95
   in .data (jump table behind it), and the whole section `code` (0x64e000..0x64f597,
   flagged as writable data) with the renderer's routines.
@@ -64,9 +69,9 @@ boundaries (`data/functions.json`) and our notes by address (`data/symbols.txt`)
 - Sound effects: the game mixes itself (0x467510) and writes the DirectSound primary buffer
   (SetCooperativeLevel 4, DSSCL_WRITEPRIMARY); dsound.rs gives such a primary buffer data.
 - Races crashed with perspective correction on (the original's fault, its README says so):
-  the textured perspective triangles (type 0x11, 0x452800) write the row above the frame
+  the affine textured triangles (type 0x11, 0x452800) write the row above the frame
   buffer, over [0x563d54] and others. Fixed first by guarded list drawers (confirmed by the
-  user), now by the moved frame buffer's 4 KB margin (`wide.rs`).
+  user), now by the moved frame buffer's margin (`screen.rs`).
 - Discovery uses the relocations: only words .reloc names count as pointers (text in .data
   read as 0x454d41 had made a function inside an instruction).
 
@@ -82,10 +87,15 @@ boundaries (`data/functions.json`) and our notes by address (`data/symbols.txt`)
   `ign_win.btz`: copy the current file right before each run, put that copy back after it;
   never an older backup, the user changes settings between runs). Recordings belong in the scratchpad.
 - Screenshots into the scratchpad (`RUSTIGNITION_SHOT=<dir>/s{t}.png`), never into the repo.
+  `RUSTIGNITION_SHOT_AFTER=<ms>` takes none before then and `RUSTIGNITION_SHOT_EVERY=<ms>` sets
+  the interval (500): screenshots slow the menus and a replay goes elsewhere.
 - `RUSTIGNITION_SAMPLE=1`: crash reports name the guest instruction.
 - `RUSTIGNITION_RACE_LOG=1`: pictures a logic frame and objects mixed, every 10 s of race.
   `RUSTIGNITION_PICTURE_LOG=<file>`: per picture its time, alpha, camera x, an object's x.
-- The port's settings are in `game_files/Ignition/registry.txt` (`MaxFps`, `VSync`).
+- The port's settings are in `game_files/Ignition/registry.txt` (`MaxFps`, `VSync`,
+  `RaceRows`, `GpuRenderer`). A replay can change them through the F10 menu: copy the file
+  before a run and put it back after it, like ign_win.btz. New F10 rows go on a page of their
+  own (rows added to a page move what a recording's menu keys reach).
 - `rtools` needs `--code 499abc:499b95 --code 64e000:64f597` for this EXE.
 - Debugging lessons: crash addresses like 0x8b8b4ce1 (repeated bytes) are pixels written
   over pointers. Find the writer by a temporary hook that compares memory before and after

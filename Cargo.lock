@@ -1807,6 +1807,7 @@ dependencies = [
 name = "rust_ignition"
 version = "0.1.0"
 dependencies = [
+ "glow",
  "recomp",
  "win32",
 ]

@@ -9,6 +9,7 @@ license = "MIT"
 # the framework, copied from recomp_kit into crates/ (this game's own copy, change it freely)
 recomp = { path = "crates/recomp" }
 win32 = { path = "crates/win32" }
+glow = "0.18.0"
 
 [workspace]
 resolver = "3"

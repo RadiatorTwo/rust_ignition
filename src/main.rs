@@ -7,10 +7,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod frames;
+mod gpu;
 mod hooks;
 mod pad;
 mod pictures;
-mod wide;
+mod screen;
 
 use recomp::smc::SmcSpec;
 use recomp::ver::{Us, Version};
@@ -82,8 +83,12 @@ impl Game for MyGame {
         ]
     }
 
+    fn code_patches(&self) -> Vec<(u32, &'static [u8], &'static [u8])> {
+        screen::patches()
+    }
+
     fn moved_data(&self) -> Vec<(u32, u32, u32)> {
-        vec![wide::moved()]
+        screen::moved()
     }
 
     fn smc(&self) -> SmcSpec {
@@ -121,9 +126,9 @@ impl Game for MyGame {
                     options::fullscreen(),
                     options::window_size(),
                     options::frame_rate_display(),
-                    wide::option(),
                 ]
                 .into_iter()
+                .chain(screen::options())
                 .chain(frames::options())
                 .collect(),
             },
@@ -131,12 +136,16 @@ impl Game for MyGame {
                 title: "Gamepad",
                 rows: pad::options(),
             },
+            options::Page {
+                title: "Renderer",
+                rows: gpu::options().into(),
+            },
         ]
     }
 
     fn on_start(&self) {
         recomp::image::set_symbols(include_str!("../data/symbols.txt"));
-        wide::on_start();
+        screen::on_start();
     }
 }
 

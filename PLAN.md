@@ -27,8 +27,9 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
 ## 4. Port
 
 - [ ] setup from the CD or a CD image (`required`, `video_marker`)
-- [x] widescreen (Hor+, settings menu); higher than 600 rows: not yet
+- [x] widescreen (Hor+), resolution up to 2160 rows (settings menu); HUD scaling open
 - [x] gamepad
+- [x] GPU renderer for the race's 3D, switchable (F10, page Renderer)
 - [ ] release (tag `v*`)
 
 ## Next (suggested order)
@@ -46,14 +47,68 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
    left stick or D-pad steers, RT gas, LT brake (analog), RB/LB gears, A boost, Y rear view,
    bound on the F10 page Gamepad. Menus: D-pad/stick arrows, A Enter, B Escape, Start Enter;
    in a race Start pauses.
-4. Done 2026-11-30 (to be tried by hand): widescreen (`wide.rs`). In 800x600 a race is 600
+4. Done 2026-11-30 (to be tried by hand): widescreen (`screen.rs`). In 800x600 a race is 600
    rows and 600 x the window's aspect columns (at most 1400), Hor+; F10 Display "Widescreen"
-   (from the next race). Open: more than 600 rows (row table 0x49ca44 has 600 entries, the
-   reciprocal table follows; 0x44f070 refuses more), objects at the wide edges popping in
-   (not seen in a scripted run).
-5. Play the whole game through (championship, all tracks, pursue mode).
+   (from the next race). Resolution (`screen.rs`, F10 Display): a race's rows 600..2160 or
+   the window's height; columns by the aspect (at most 5120). 2560x1440: 62..70 fps, the
+   game's span fillers (0x4537dc, 0x4558c0) most of it. Open: the HUD stays in pixels (tiny
+   at high rows); objects at the wide edges popping in (not seen); one crash at 0x40c740
+   (read at 0, attract/menu, 16 s) seen once, not again in three runs.
+5. HUD scaling at high rows (next, after the user tried resolution by hand and it is
+   committed). Idea: while the HUD draws, the game sees a screen of W/s x 600 (s = rows /
+   600; [0x553000], [0x563c10], the view rectangles [0x552ffc] + 0x4c each), and every 2D
+   draw is scaled by s into the real buffer. Found so far: race_draw 0x436990 draws per
+   player 3D (0x438030) then hud_player 0x43ef30 (calls 0x456d20 sprite x15, 0x456660 x5,
+   0x4407c0 x5, 0x446180, 0x43e710, 0x456cf0); then 0x43ec70, 0x438210, 0x438a60 (big:
+   0x456660, 0x456cc0, 0x456d20, 0x401140/0x401190/0x4010f0), four 0x456d20 sprites, 0x4222b0.
+   0x456d20 is a wrapper over [0x50ebbc] (0x4571b0), 0x456cf0 over [0x50ebb4] (0x457020);
+   the wrapper table is set at 0x456e60. A primitive list carries its target buffer
+   ([esi+4] -> [0x49c9f0] in 0x44f0e9), so polygon markers (0x440840) could go to another
+   buffer too. Not yet looked at: what 0x456660, 0x4407c0, 0x446180 draw.
+6. Done 2026-12-01 (to be tried by hand): speed at high resolution. At 2560x1440 the software
+   renderer made 41..55 fps (63% in the perspective spans 0x4537dc, 14% our palette lookup,
+   7% the game's copy into the back buffer). Now:
+   - 8-bit frames go to the GPU as indices and palette and are looked up there, shown by the
+     present thread (win32 `gl::Indexed`, `window::show_indexed`): +20%.
+   - The game's copy into the back buffer (0x45c1d0) is Rust, and a whole frame is not copied
+     at all: the flip shows it from the frame buffer (`ddraw::flip_from`). Software: 61..121 fps.
+   - GPU renderer (`src/gpu/`, F10 page Renderer, off by default): the 3D lists drawn by
+     OpenGL in palette indices and read back into the frame buffer, the HUD drawn over it by
+     the software as before. 2560x1440: 390..980 fps by the place on the track.
+   Open: the read back (~0.6 ms a picture, its latency) is now the largest item; places with
+   much smoke make 130..200 batches a list (each blending triangle that overlaps one before
+   it in its batch starts a new one). `RUSTIGNITION_GPU_CHECK`: ~3% of pixels differ (edges,
+   the game's linear perspective over 16 pixels, its fixed point steps in large affine
+   triangles); thin seams along some edges not looked at yet. Menus (320x200) and the HUD
+   stay software. Linux not tried.
+7. Play the whole game through (championship, all tracks, pursue mode).
 
 ## Learned
+
+- GPU renderer: the lists are in screen space (24.8) and in drawing order, so no depth
+  buffer. Types in a race: 0 fill (the background, often missing: the track's geometry has
+  holes, the software leaves the last picture there, so the GPU's picture is never cleared
+  either), 2 dot, 7 sprite, 0xf flat, 0x11/0x12 affine, 0x13 flat blended, 0x14/0x15
+  perspective (z is the depth: w = z). Blending reads the destination: a copy of the picture
+  per batch. The game takes a pixel's texture place at its corner: the geometry is moved by
+  half a pixel (11% of pixels differed, 3% this way). The HUD's blending sprites read what is
+  under them, so the picture is read back before the HUD (a key colour and compositing at the
+  present made the speedometer's background green). Only the lists from race_draw's 3D
+  (0x437b50, 0x437dbf) go to the GPU: the HUD's markers are lists too, drawn after the HUD.
+- Measuring with the replay: the test window's monitor changes between runs (2560x1440 or
+  1920x1023), and the replay is not exact (its savestate does not load): compare within one
+  run (`RUSTIGNITION_GPU_CHECK` draws both). A row added to an F10 page moves the rows the
+  recording navigates to (the menu wraps): new settings go to a page of their own. The
+  recording changes F10 settings (registry.txt): put it back after each run, like
+  ign_win.btz. Screenshots are written on a thread of their own (a 9 MB PNG on the present
+  thread stalled the menu and the replay went elsewhere).
+- The race start's iris (0x438210) took its mask (800 wide) at x + 400 - width / 2 and its
+  row by the ellipse's half width in pixels: wider than 800 it read beyond the mask's rows
+  (three ellipses, rows of garbage, with and without the GPU renderer). Now in Rust with the
+  mask's row and column at 800 / width (`screen::iris`), the same as the game's at 800.
+  Look for more code made for 800 columns: a fixed 800 (0x320, imul by 800 as 5 * 5 * 32).
+- Crash at 0x40c740 (read at 0, intro/menu): an animated backdrop's step ran before its frames
+  were loaded when pictures were slow (screenshots). The step waits for them now (hooks.rs).
 
 - Widescreen: the software renderer is general up to 1400x600 (0x44f070: a row table from
   the width); views are placed from [0x553000]/[0x563c10] (0x43e2a0); the cameras' focal
@@ -62,6 +117,10 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
   in 0x563daf..0x5daff0 (the game also indexes it one early) to memory the port maps; its
   margin takes the perspective triangles' stray row (the list drawer guards are gone).
   Savestates from before the move may hold pointers to the old buffer.
+- Resolution: 0x44f070's limits (1400x600, the row table filled for 600) and the polygon
+  edge buffers (heap, [0x63b518] 8 + 4 a row, [0x63b51c] 8 + 12 a row, allocated for 600
+  at three places) are code patches; the row table 0x49ca44 is moved like the frame buffer.
+  The cameras' focal lengths are scaled by rows / 600 after the race's screen setup.
 
 - Recordings (`RECORD`) count in logic frames and save the whole game at the race's start
   (`input_clock` from Motorhead): a replay goes exactly as recorded. For that the game's clock
@@ -94,7 +153,7 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
   DSSCL_WRITEPRIMARY). dsound.rs gave the primary buffer no data; now it gets 64 KB and is
   played.
 - Crash in races with perspective correction on (the original's fault, its README says so):
-  the textured perspective triangles (type 0x11, 0x452800 + span code in "code") write the
+  the affine textured triangles (type 0x11, 0x452800 + span code in "code") write the
   row above the static frame buffer 0x563db0, over the variables before it ([0x563d54]...).
   Fix: hooks on both list drawers (0x438030, 0x40c720) keep 800 bytes before and after the
   buffer and put them back after drawing (`hooks.rs`). A first try (x clamp of 0x450693

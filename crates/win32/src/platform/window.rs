@@ -787,6 +787,30 @@ pub fn show_texture(tex: glow::Texture, w: u32, h: u32, gamma: f32) {
     });
 }
 
+thread_local! {
+    /// this thread's converter of 8-bit frames (`show_indexed`)
+    static INDEXED: RefCell<Option<super::gl::Indexed>> = const { RefCell::new(None) };
+}
+
+/// Show an 8-bit frame of `w` x `h` indices (rows `pitch` bytes apart) through `palette` (0RGB
+/// words): uploaded as it is and looked up on the GPU, then shown as a rendered texture (by the
+/// present thread). False when this thread cannot draw yet (no window): show it as 0RGB words.
+pub fn show_indexed(px: &[u8], pitch: u32, w: u32, h: u32, palette: &[u32]) -> bool {
+    if !gl_here() {
+        return false;
+    }
+    let Some(tex) = with_gl(|gl| {
+        INDEXED.with_borrow_mut(|c| {
+            c.get_or_insert_with(|| super::gl::Indexed::new(gl))
+                .convert(gl, px, pitch, w, h, palette)
+        })
+    }) else {
+        return false;
+    };
+    show_texture(tex, w, h, 1.0);
+    true
+}
+
 /// A picture another thread showed since the window's thread drew (it shows that one when it
 /// draws next).
 static OTHER_SHOWN: Mutex<Option<(glow::Texture, u32, u32, bool, f32)>> = Mutex::new(None);
@@ -884,19 +908,40 @@ fn shot_path() -> Option<&'static String> {
 static LAST_SHOT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 
 fn shot_due(force: bool) -> bool {
+    // <PREFIX>_SHOT_AFTER=ms: none before then (taking them slows the pictures, and a scripted
+    // run's menus went elsewhere)
+    static AFTER: OnceLock<u128> = OnceLock::new();
+    let after = *AFTER.get_or_init(|| {
+        recomp::config::env("SHOT_AFTER").and_then(|v| v.parse().ok()).unwrap_or(0)
+    });
     shot_path().is_some()
+        && super::kernel32::start_time().elapsed().as_millis() >= after
         && (force
             || LAST_SHOT
                 .lock()
                 .unwrap()
-                .is_none_or(|t| t.elapsed() >= Duration::from_millis(500)))
+                .is_none_or(|t| t.elapsed() >= shot_every()))
+}
+
+/// <PREFIX>_SHOT_EVERY=ms: the time between screenshots (500 by default).
+fn shot_every() -> Duration {
+    static EVERY: OnceLock<u64> = OnceLock::new();
+    Duration::from_millis(*EVERY.get_or_init(|| {
+        recomp::config::env("SHOT_EVERY").and_then(|v| v.parse().ok()).unwrap_or(500)
+    }))
 }
 
 fn write_shot(px: &[u32], w: u32, h: u32) {
     *LAST_SHOT.lock().unwrap() = Some(std::time::Instant::now());
     if let Some(path) = shot_path() {
         let t = super::kernel32::start_time().elapsed().as_millis();
-        let _ = std::fs::write(path.replace("{t}", &format!("{t:06}")), png(px, w, h));
+        let path = path.replace("{t}", &format!("{t:06}"));
+        // written on a thread of its own: a large picture took tens of ms, and the stall
+        // changed what a scripted run did
+        let px = px.to_vec();
+        std::thread::spawn(move || {
+            let _ = std::fs::write(path, png(&px, w, h));
+        });
     }
 }
 
