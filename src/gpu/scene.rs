@@ -9,9 +9,6 @@ use win32::platform::mem;
 const VIEW: Us = Us(0x63c5f0);
 /// The view's points: x, y (24.8, on the screen), z (the depth), 12 bytes each.
 const POINTS: Us = Us(0x63c5ec);
-/// The nearest depth the game projects at: a point nearer (behind the camera too) is put
-/// there, its place on the screen far off.
-const NEAR: Us = Us(0x50ddfc);
 
 /// The depth of each point projected since the last list, by its place on the screen. The
 /// primitives copy their corners' places from these points (the faces' builders, 0x44bb90 and
@@ -49,6 +46,15 @@ pub fn points_made() {
     }
 }
 
+/// Points made by the clipping near the camera (`clip.rs`).
+pub fn points_added(points: &[[i32; 3]]) {
+    let mut seen = SEEN.lock().unwrap();
+    let at = seen.get_or_insert_with(HashMap::new);
+    for p in points {
+        at.insert((p[0], p[1]), p[2]);
+    }
+}
+
 /// The points seen since the last list (taken: the next list starts anew).
 fn depths() -> HashMap<(i32, i32), i32> {
     SEEN.lock().unwrap().take().unwrap_or_default()
@@ -62,16 +68,11 @@ fn key(v: &Vertex) -> (i32, i32) {
 /// The triangle's corners at their points' depths. A corner without a point (a few far
 /// triangles have one) takes the mean of those with one; with none, a perspective or flat
 /// triangle keeps its own depths and the rest stays without (drawn in the list's order).
-/// A triangle with a corner at the nearest depth (behind the camera: the ground under the
-/// car) has no true depth there and is drawn without (its depth hid the car, its shadow and
-/// its tyre marks).
-fn true_depths(tri: &mut Tri, at: &HashMap<(i32, i32), i32>, near: f32) {
+/// Corners near the camera have their true depth too: the faces are cut at a plane close to
+/// the eye (`clip.rs`; before, the game put such a corner at its nearest depth, and the ground
+/// under the car hid the car).
+fn true_depths(tri: &mut Tri, at: &HashMap<(i32, i32), i32>) {
     let found = tri.v.map(|v| at.get(&key(&v)).copied());
-    let clamped = |z: f32| z > 0.0 && z <= near;
-    if tri.v.iter().any(|v| clamped(v.z)) || found.iter().flatten().any(|&z| clamped(z as f32)) {
-        tri.v.iter_mut().for_each(|v| v.z = 0.0);
-        return;
-    }
     let known: Vec<i32> = found.iter().flatten().copied().collect();
     if known.is_empty() {
         return;
@@ -311,10 +312,9 @@ impl Scene {
                 _ => missing(t),
             }
         }
-        let near = m.rd32(NEAR.at()) as i32 as f32;
         for tri in &mut tris {
             if !matches!(tri.kind, 0x00 | 0x02 | 0x07) {
-                true_depths(tri, &at, near);
+                true_depths(tri, &at);
             }
         }
         Scene { tris, clip }

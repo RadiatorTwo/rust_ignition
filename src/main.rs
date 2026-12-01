@@ -6,6 +6,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod clip;
 mod frames;
 mod gpu;
 mod hooks;
@@ -84,7 +85,7 @@ impl Game for MyGame {
     }
 
     fn code_patches(&self) -> Vec<(u32, &'static [u8], &'static [u8])> {
-        screen::patches()
+        screen::patches().into_iter().chain(clip::patches()).collect()
     }
 
     fn moved_data(&self) -> Vec<(u32, u32, u32)> {
@@ -146,6 +147,7 @@ impl Game for MyGame {
     fn on_start(&self) {
         recomp::image::set_symbols(include_str!("../data/symbols.txt"));
         screen::on_start();
+        clip::on_start();
     }
 }
 

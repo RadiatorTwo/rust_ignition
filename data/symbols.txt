@@ -61,3 +61,8 @@
 0x437b50 race_draw_world  after race_draw's call of the list wrapper for a view's 3D (also 0x437dbf): the lists the GPU renderer takes
 0x438210 race_start_iris  cdecl (size): the race start's iris, each row blended with a row of the mask [0x553080] (800 wide, row r open r pixels about its middle) through [0x5dfe64]; made for 800 columns (port: in Rust, screen.rs)
 0x469652 asin  MSVC _CIasin
+0x4466d0 view_pass  a view's 3D: the clip rectangle, 0x448990 (sky?), 0x448e70, the objects' points 0x449e70, their faces 0x44c1f0, the buckets
+0x44c1f0 faces_to_primitives  per visible object ([view +0x60]; mesh and points from [0x63c5fc], 8 bytes each) every face to its type's builder through 0x49c8e0
+0x44bb90 build_textured  face type 0x11 (0x2c bytes: point indices +4/+8/+0xc, u, v per corner +0x10.., page +0x28) into primitives; drops faces turned away, off the clip rectangle, or with z summing to 600 or less
+0x44b560 end_faces  builder of the types without one: the object's remaining face count set to 1 (ends its faces)
+0x50ddfc near_depth  [view +0x88] * 4 (40): the camera's distance from the eye, the least z the transforms projected at
