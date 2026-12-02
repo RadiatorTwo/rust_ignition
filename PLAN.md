@@ -84,8 +84,7 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
    nearest point) are drawn at one depth, their nearest, so their faces keep the game's order
    (the wheels' rims had been hidden by their treads, the wheels looked still and sunk into
    the ground); a triangle belongs to an object only when its corners agree (a point of
-   another object at the same place had made cars vanish for a frame). Open: cars seen turned
-   for a single frame now and then (not reproduced, renderer not known).
+   another object at the same place had made cars vanish, or look turned, for a frame).
 7. Play the whole game through (championship, all tracks, pursue mode).
 
 ## Learned
