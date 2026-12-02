@@ -176,15 +176,11 @@ pub fn list(l: u32) {
         return;
     };
     let m = mem();
+    // the view's rectangle (the HUD's lists clip to it; the needle's and the bars' lists share
+    // a header, set once: scaled once)
     for k in 0..4 {
-        let at = l + 0x10 + 4 * k as u32;
-        let v = m.rd32(at) as i32;
-        let v = if k < 2 {
-            a.real(v, k)
-        } else {
-            a.real(v + 1, k % 2) - 1
-        };
-        m.wr32(at, v as u32);
+        let v = if k < 2 { a.real[k] } else { a.real[k] - 1 };
+        m.wr32(l + 0x10 + 4 * k as u32, v as u32);
     }
     let mut p = m.rd32(l);
     loop {
