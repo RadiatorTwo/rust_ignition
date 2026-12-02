@@ -1193,7 +1193,8 @@ pub fn is_fullscreen() -> bool {
 
 /// Borderless fullscreen on the window's display, or a window again.
 pub fn set_fullscreen(on: bool) {
-    if !on_main() {
+    // fullscreen takes the focus: never in the background (test runs)
+    if !on_main() || crate::splash::background() {
         return;
     }
     with_host(|h| {
@@ -1470,9 +1471,14 @@ impl App {
         let background = crate::splash::background();
         let away = background.then(|| other_monitor(el)).flatten();
         let attrs = Window::default_attributes().with_title(title);
+        // fullscreen takes the focus: in the background a window of the monitor's size instead
+        let full = super::display::fullscreen();
+        let size = match &away {
+            Some(m) if full && size.is_none() => Some((m.size().width, m.size().height)),
+            _ => size,
+        };
         let attrs = attrs.with_fullscreen(
-            super::display::fullscreen()
-                .then_some(winit::window::Fullscreen::Borderless(away.clone())),
+            (full && !background).then_some(winit::window::Fullscreen::Borderless(away.clone())),
         );
         let attrs = match size {
             Some((w, h)) => attrs.with_inner_size(winit::dpi::PhysicalSize::new(w, h)),
@@ -1648,7 +1654,7 @@ impl ApplicationHandler for App {
                     )
                 {
                     // Alt+Enter: borderless fullscreen on the window's display, or back
-                    if down && !event.repeat {
+                    if down && !event.repeat && !crate::splash::background() {
                         if let Some(w) = &self.window {
                             let full = w.fullscreen().is_some();
                             w.set_fullscreen(
