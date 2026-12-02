@@ -19,7 +19,26 @@ const POINTS: Us = Us(0x63c5ec);
 /// Kept as each pass projects them (`points_made`): a frame projects the cars and the world
 /// in passes of their own into the same buffer, and with what was left at the list the car
 /// had no depth (what came after it was drawn over it).
-static SEEN: Mutex<Option<HashMap<(i32, i32), i32>>> = Mutex::new(None);
+///
+/// With each point its object (`Seen`): the game draws an object's faces in its order (a
+/// wheel's rim after its tread, though the rim lies a little inside), which the depth alone
+/// lost (`render::SAME_OBJECT`).
+static SEEN: Mutex<Option<HashMap<(i32, i32), Seen>>> = Mutex::new(None);
+
+/// A point's depth and object (numbered anew for each pass's objects).
+#[derive(Clone, Copy)]
+pub struct Seen {
+    pub z: i32,
+    pub object: u32,
+}
+
+/// A point of no object.
+const NONE: u32 = u32::MAX;
+
+/// The visible objects' table (mesh, points; 8 bytes each, [view +0x60] of them).
+const OBJECTS: Us = Us(0x63c5fc);
+/// The number of the last pass's first object; the next pass's.
+static PASS: Mutex<(u32, u32)> = Mutex::new((0, 0));
 
 /// A pass's points (0x449e70 has just run).
 pub fn points_made() {
@@ -31,6 +50,16 @@ pub fn points_made() {
     }
     // the buffer holds 20000 points (0x4468d0)
     let n = m.rd32(view + 0x5c).min(20000);
+    // each object's points: from its entry's place on (sorted by place)
+    let table = m.rd32(OBJECTS.at());
+    let count = if table == 0 { 0 } else { m.rd32(view + 0x60) };
+    let mut starts: Vec<(u32, u32)> = (0..count).map(|k| (m.rd32(table + 8 * k + 4), k)).collect();
+    starts.sort_unstable();
+    let base = {
+        let mut p = PASS.lock().unwrap();
+        *p = (p.1, p.1.wrapping_add(count));
+        p.0
+    };
     let mut seen = SEEN.lock().unwrap();
     let at = seen.get_or_insert_with(HashMap::new);
     // lists not drawn by us (a menu's) leave theirs: not without end
@@ -41,22 +70,27 @@ pub fn points_made() {
         let a = pts + 12 * k;
         let z = m.rd32(a + 8) as i32;
         if z > 0 {
-            at.insert((m.rd32(a) as i32, m.rd32(a + 4) as i32), z);
+            let i = starts.partition_point(|s| s.0 <= a);
+            // none: a point before every object's (not seen)
+            let object = if i > 0 { base.wrapping_add(starts[i - 1].1) } else { NONE };
+            at.insert((m.rd32(a) as i32, m.rd32(a + 4) as i32), Seen { z, object });
         }
     }
 }
 
-/// Points made by the clipping near the camera (`clip.rs`).
-pub fn points_added(points: &[[i32; 3]]) {
+/// Points made by the clipping near the camera (`clip.rs`): x, y, z and the object's entry
+/// in the last pass's table.
+pub fn points_added(points: &[([i32; 3], u32)]) {
+    let base = PASS.lock().unwrap().0;
     let mut seen = SEEN.lock().unwrap();
     let at = seen.get_or_insert_with(HashMap::new);
-    for p in points {
-        at.insert((p[0], p[1]), p[2]);
+    for (p, k) in points {
+        at.insert((p[0], p[1]), Seen { z: p[2], object: base.wrapping_add(*k) });
     }
 }
 
 /// The points seen since the last list (taken: the next list starts anew).
-fn depths() -> HashMap<(i32, i32), i32> {
+fn depths() -> HashMap<(i32, i32), Seen> {
     SEEN.lock().unwrap().take().unwrap_or_default()
 }
 
@@ -71,8 +105,14 @@ fn key(v: &Vertex) -> (i32, i32) {
 /// Corners near the camera have their true depth too: the faces are cut at a plane close to
 /// the eye (`clip.rs`; before, the game put such a corner at its nearest depth, and the ground
 /// under the car hid the car).
-fn true_depths(tri: &mut Tri, at: &HashMap<(i32, i32), i32>) {
+fn true_depths(tri: &mut Tri, at: &HashMap<(i32, i32), Seen>) {
     let found = tri.v.map(|v| at.get(&key(&v)).copied());
+    // its object only when its corners agree (a point of another object at the same place
+    // would put it at that object's depth)
+    let objects: Vec<u32> = found.iter().flatten().map(|s| s.object).collect();
+    tri.object = (objects.len() >= 2 && objects.iter().all(|&o| o == objects[0] && o != NONE))
+        .then(|| objects[0]);
+    let found = found.map(|s| s.map(|s| s.z));
     let known: Vec<i32> = found.iter().flatten().copied().collect();
     if known.is_empty() {
         return;
@@ -111,6 +151,8 @@ pub struct Tri {
     pub v: [Vertex; 3],
     pub page: u32,
     pub table: u32,
+    /// the object its corners' points belong to, when found
+    pub object: Option<u32>,
 }
 
 impl Tri {
@@ -174,8 +216,8 @@ fn rect(tris: &mut Vec<Tri>, kind: u32, r: [f32; 4], color: u32, table: u32) {
         corner(r[0], r[3]),
         corner(r[2], r[3]),
     ];
-    tris.push(Tri { kind, v: [a, b, c], page: 0, table });
-    tris.push(Tri { kind, v: [b, c, d], page: 0, table });
+    tris.push(Tri { kind, v: [a, b, c], page: 0, table, object: None });
+    tris.push(Tri { kind, v: [b, c, d], page: 0, table, object: None });
 }
 
 impl Scene {
@@ -209,7 +251,7 @@ impl Scene {
                         color: -1.0,
                         ..Default::default()
                     };
-                    tris.push(Tri { kind: t, v: [0, 1, 2].map(corner), page: w(8), table });
+                    tris.push(Tri { kind: t, v: [0, 1, 2].map(corner), page: w(8), table, object: None });
                 }
                 // flat blended triangle: x, y x3, a colour, the blend table
                 0x13 => {
@@ -221,7 +263,7 @@ impl Scene {
                         color,
                         ..Default::default()
                     };
-                    tris.push(Tri { kind: t, v: [0, 1, 2].map(corner), page: 0, table: w(8) });
+                    tris.push(Tri { kind: t, v: [0, 1, 2].map(corner), page: 0, table: w(8), object: None });
                 }
                 // perspective textured triangle: the texture page; x, y, z x3; u, v x3 (8.8);
                 // 0x15 a blend table
@@ -240,7 +282,7 @@ impl Scene {
                             ..Default::default()
                         }
                     };
-                    tris.push(Tri { kind: t, v: [0, 1, 2].map(corner), page: w(1), table });
+                    tris.push(Tri { kind: t, v: [0, 1, 2].map(corner), page: w(1), table, object: None });
                 }
                 // flat triangle: x, y, z x3, a colour
                 0x0f => {
@@ -253,7 +295,7 @@ impl Scene {
                         color,
                         ..Default::default()
                     };
-                    tris.push(Tri { kind: t, v: [0, 1, 2].map(corner), page: 0, table: 0 });
+                    tris.push(Tri { kind: t, v: [0, 1, 2].map(corner), page: 0, table: 0, object: None });
                 }
                 // the clip rectangle filled (the background): its colour from the list's
                 // table, at (byte +4) << 8 | (word +8) >> 8
@@ -268,7 +310,7 @@ impl Scene {
                     let (x, y) = ((w(1) as i32 >> 8) as f32, (w(2) as i32 >> 8) as f32);
                     let from = tris.len();
                     rect(&mut tris, t, [x, y, x + 1.0, y + 1.0], w(3) & 0xff, w(4));
-                    if let Some(&z) = at.get(&(w(1) as i32, w(2) as i32)) {
+                    if let Some(&Seen { z, .. }) = at.get(&(w(1) as i32, w(2) as i32)) {
                         for tri in &mut tris[from..] {
                             tri.v.iter_mut().for_each(|v| v.z = z as f32);
                         }
@@ -304,10 +346,10 @@ impl Scene {
                     let pd = corner(p0x + wx + hx, p0y + wy + hy, u1, v1);
                     let (page, table) = (rec(6), rec(7));
                     // the depth of the point it stands at, all over (it faces the camera)
-                    let z = at.get(&(w(3) as i32, w(4) as i32)).map_or(0.0, |&z| z as f32);
+                    let z = at.get(&(w(3) as i32, w(4) as i32)).map_or(0.0, |s| s.z as f32);
                     let [pa, pb, pc, pd] = [pa, pb, pc, pd].map(|v| Vertex { z, ..v });
-                    tris.push(Tri { kind: t, v: [pa, pb, pc], page, table });
-                    tris.push(Tri { kind: t, v: [pb, pc, pd], page, table });
+                    tris.push(Tri { kind: t, v: [pa, pb, pc], page, table, object: None });
+                    tris.push(Tri { kind: t, v: [pb, pc, pd], page, table, object: None });
                 }
                 _ => missing(t),
             }
@@ -317,6 +359,7 @@ impl Scene {
                 true_depths(tri, &at);
             }
         }
+        flat_objects(&mut tris);
         Scene { tris, clip }
     }
 }
@@ -328,5 +371,32 @@ fn missing(t: u32) {
     if let Some(seen) = s.get_mut(t as usize & 63).filter(|s| !**s) {
         *seen = true;
         eprintln!("gpu: primitive type {t:#x} not drawn yet");
+    }
+}
+
+/// How deep (relative to its nearest point) an object may be and still be drawn at one depth.
+const FLAT_OBJECT: f32 = 1.25;
+
+/// Small objects (a wheel, a car's body, a sign) at one depth, their nearest: their faces in
+/// the game's order among themselves (a wheel's rim drawn after its tread, though it lies a
+/// little inside: with the true depths the tread hid most of it, and its turning), the depth
+/// between them and the rest. Large ones (the ground, walls) keep their true depths.
+fn flat_objects(tris: &mut [Tri]) {
+    let mut range: HashMap<u32, (f32, f32)> = HashMap::new();
+    for tri in tris.iter().filter(|t| t.has_depth()) {
+        if let Some(o) = tri.object {
+            let r = range.entry(o).or_insert((f32::MAX, 0.0));
+            for v in &tri.v {
+                *r = (r.0.min(v.z), r.1.max(v.z));
+            }
+        }
+    }
+    for tri in tris.iter_mut().filter(|t| t.has_depth()) {
+        let Some(&(near, far)) = tri.object.and_then(|o| range.get(&o)) else {
+            continue;
+        };
+        if far <= near * FLAT_OBJECT {
+            tri.v.iter_mut().for_each(|v| v.z = near);
+        }
     }
 }

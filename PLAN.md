@@ -80,6 +80,12 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
    the game's linear perspective over 16 pixels, its fixed point steps in large affine
    triangles); thin seams along some edges not looked at yet. Menus (320x200) and the HUD
    stay software. Linux not tried.
+   2026-12-02: small objects (a wheel, a car's body, a sign: at most 25% deeper than their
+   nearest point) are drawn at one depth, their nearest, so their faces keep the game's order
+   (the wheels' rims had been hidden by their treads, the wheels looked still and sunk into
+   the ground); a triangle belongs to an object only when its corners agree (a point of
+   another object at the same place had made cars vanish for a frame). Open: cars seen turned
+   for a single frame now and then (not reproduced, renderer not known).
 7. Play the whole game through (championship, all tracks, pursue mode).
 
 ## Learned

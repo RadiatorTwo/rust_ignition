@@ -77,7 +77,7 @@ pub fn points_made() {
 }
 
 /// Points the clipping near the camera made (x, y, z; `clip.rs`): kept like the passes' points.
-pub fn points_added(points: &[[i32; 3]]) {
+pub fn points_added(points: &[([i32; 3], u32)]) {
     if GPU.get() && !points.is_empty() {
         scene::points_added(points);
     }

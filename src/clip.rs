@@ -665,7 +665,7 @@ pub fn faces(c: &mut Cpu) {
         );
         saved.push((e, mesh));
         m.wr32(e, ms);
-        made.extend(cl.points.iter().copied());
+        made.extend(cl.points.iter().map(|&p| (p, k)));
     }
     crate::gpu::points_added(&made);
     call_original(c, FACES.at());
