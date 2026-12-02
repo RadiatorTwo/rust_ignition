@@ -4,7 +4,7 @@
 0x412460 game_clock_ms  QueryPerformanceCounter in ms (or timeGetTime), paused time left out
 0x420c00 time_step  game time in ticks of 1/36 s since the last logic step (below 1: no step yet)
 0x438030 draw_primitive_list  draws the list at [0x498730] through 0x44f0e9 (hand-written assembly)
-0x440840 draw_car_marker  per car (argument: car number): a polygon (primitive type 0xf) into the frame buffer
+0x440840 hud_speedometer  per player (player, flag): the dial (picture), the needle (a primitive type 0xf, drawn at once through 0x438030), the digits
 0x44f0e9 primitive_dispatch  assembly: walks a primitive list (header: [0] the pointers, [4] the target, [0xc] a colour table, [0x10..0x1c] clip x0 y0 x1 y1), jumps by type through the table at 0x4abe10
 0x450693 draw_type_f  primitive type 0xf: flat triangle (x, y, z x3; the colour)
 0x452800 draw_type_11  affine textured triangle (x, y x3 24.8; a record of u, v x3 8.8; the texture page); with its span code writes the row above the frame buffer
@@ -21,7 +21,7 @@
 0x446eb0 object_place  an object (0x2a bytes: int place +0xc/+0x10/+0x14, 16-bit turns +0x18.., 4096 a turn) put into the world's grid [0x63b5ec]
 0x449e70 objects_to_view  the visible objects' points into the view [0x63c5f0] (camera place doubles +0/+8/+0x10, whole part and fraction x4096 apart), list [0x63c5cc] count +0x60, out [0x63c5fc], points [0x63c5ec] count +0x5c
 0x446f30 object_move  an object moved (new place and turns), into another grid cell if needed
-0x43ef30 hud_player  ? HUD of a player's view (its rectangle in [0x552ffc] + 0x4c each)
+0x43ef30 hud_player  cdecl (player, flag): the HUD of a player's view, placed from its rectangle ([0x552ffc] + 0x4c each, x0 y0 x1 y1 at +0x2c) and the 800x600 layout [0x553770], [0x553780] (port: scaled, hud.rs)
 0x49373c clock_ms  the game's clock in ms, read once per pass
 0x603ad0 last_step_ticks  time of the last logic step in ticks (double)
 0x494990 still  with [0x552f10] == 2 the race's logic stands still (pause)
@@ -44,7 +44,7 @@
 0x553000 screen_width  the race's screen width in pixels
 0x563c10 screen_height  the race's screen height in pixels
 0x4ba6e0 mode_width  display mode width (then height, bits at +4, +8)
-0x4571b0 sprite_draw  ? a 2D picture into the frame buffer (through [0x50ebbc], called by 0x456d20): HUD
+0x4571b0 sprite_draw  a 2D picture: a primitive of type 7 drawn at once (0x457370, through 0x465bb5); a transform gives a 16.16 matrix scale * 65536 (cos, sin) at 0x50ec10
 0x49ca44 row_table  600 row offsets (y * pitch), filled by 0x44f070; moved by the port (screen.rs)
 0x40c740 backdrop_step  a step of an animated backdrop: reads the frames [0x4be630] (loaded by 0x40ca60); called by 0x40a474 as its time runs, with slow pictures before they were loaded (port: skipped until then)
 0x45c1d0 surface_blit  cdecl (source, pitch, x, y, bytes a row, rows, surface record, x, y): rows copied into a DirectDraw surface, locked meanwhile (port: in Rust)
@@ -66,3 +66,13 @@
 0x44bb90 build_textured  face type 0x11 (0x2c bytes: point indices +4/+8/+0xc, u, v per corner +0x10.., page +0x28) into primitives; drops faces turned away, off the clip rectangle, or with z summing to 600 or less
 0x44b560 end_faces  builder of the types without one: the object's remaining face count set to 1 (ends its faces)
 0x50ddfc near_depth  [view +0x88] * 4 (40): the camera's distance from the eye, the least z the transforms projected at
+0x456d20 sprite  cdecl (the picture's record, its place: +0 x, +4 y in 24.8, a transform or 0: f32 scale, f32 turn in radians): through [0x50ebbc] (0x4571b0)
+0x456cf0 sprite_clip  cdecl (x0, y0, x1, y1): the pictures' clip rectangle, through [0x50ebb4] (0x457020)
+0x456e60 draw_table  sets the 2D drawing functions' table [0x50eba0..0x50ebec]
+0x456660 text  cdecl (string, font < 0x1e, x, y): each character a picture (0x456d20); font records 0x320 bytes from 0x63f2e0 (+4 alignment)
+0x4407c0 time_text  (double seconds) "mm:ss:hh" into 0x4cd888
+0x446180 random_unit  rand() & 0x3fff scaled to 0..1 (float in st0): the HUD's shake
+0x43ec70 debug_text  with [0x4949bc]: numbers written into the frame buffer (0x4133d0)
+0x438a60 race_results  the race's end board: drawn into a 320x480 buffer [0x563d40] (0x456cc0 switches the screen), then into the frame buffer by the screen's size
+0x553770 hud_layout_a  pointer: HUD offsets for the resolution (text places +0x10/+0x14, ...)
+0x553780 hud_layout_b  pointer: HUD offsets for the resolution (speedometer +0x14.., bars +0x44..)

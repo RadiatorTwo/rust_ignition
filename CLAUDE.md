@@ -53,7 +53,8 @@ boundaries (`data/functions.json`) and our notes by address (`data/symbols.txt`)
   bytes) is moved to 0xc01000 (`screen.rs`, `Game::moved_data`: every relocated address in it
   rewritten before compiling) at 0x40010000, the row table 0x49ca44 to 0x40000000, the
   renderer's limits patched (`screen.rs`): in 800x600 a race has the chosen rows (up to 2160)
-  and columns for the window's aspect (Hor+, at most 5120); menus stay as they are.
+  and columns for the window's aspect (Hor+, at most 5120), the HUD
+  scaled by rows / 600 (`hud.rs`); menus stay as they are.
 - Logic: the clock 0x412460 (QPC, ms), the time step 0x420c00 in ticks of 1/36 s. The race's
   logic runs at a fixed 36 a second with interpolated pictures in between (`frames.rs`,
   `pictures.rs`, PLAN "Learned"). Every flip is paced (F10: VSync, Max FPS).

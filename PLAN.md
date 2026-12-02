@@ -27,7 +27,7 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
 ## 4. Port
 
 - [ ] setup from the CD or a CD image (`required`, `video_marker`)
-- [x] widescreen (Hor+), resolution up to 2160 rows (settings menu); HUD scaling open
+- [x] widescreen (Hor+), resolution up to 2160 rows (settings menu), HUD scaled
 - [x] gamepad
 - [x] GPU renderer for the race's 3D, switchable (F10, page Renderer)
 - [ ] release (tag `v*`)
@@ -51,20 +51,19 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
    rows and 600 x the window's aspect columns (at most 1400), Hor+; F10 Display "Widescreen"
    (from the next race). Resolution (`screen.rs`, F10 Display): a race's rows 600..2160 or
    the window's height; columns by the aspect (at most 5120). 2560x1440: 62..70 fps, the
-   game's span fillers (0x4537dc, 0x4558c0) most of it. Open: the HUD stays in pixels (tiny
-   at high rows); objects at the wide edges popping in (not seen); one crash at 0x40c740
+   game's span fillers (0x4537dc, 0x4558c0) most of it. Open: objects at the wide edges popping in (not seen); one crash at 0x40c740
    (read at 0, attract/menu, 16 s) seen once, not again in three runs.
-5. HUD scaling at high rows (next, after the user tried resolution by hand and it is
-   committed). Idea: while the HUD draws, the game sees a screen of W/s x 600 (s = rows /
-   600; [0x553000], [0x563c10], the view rectangles [0x552ffc] + 0x4c each), and every 2D
-   draw is scaled by s into the real buffer. Found so far: race_draw 0x436990 draws per
-   player 3D (0x438030) then hud_player 0x43ef30 (calls 0x456d20 sprite x15, 0x456660 x5,
-   0x4407c0 x5, 0x446180, 0x43e710, 0x456cf0); then 0x43ec70, 0x438210, 0x438a60 (big:
-   0x456660, 0x456cc0, 0x456d20, 0x401140/0x401190/0x4010f0), four 0x456d20 sprites, 0x4222b0.
-   0x456d20 is a wrapper over [0x50ebbc] (0x4571b0), 0x456cf0 over [0x50ebb4] (0x457020);
-   the wrapper table is set at 0x456e60. A primitive list carries its target buffer
-   ([esi+4] -> [0x49c9f0] in 0x44f0e9), so polygon markers (0x440840) could go to another
-   buffer too. Not yet looked at: what 0x456660, 0x4407c0, 0x446180 draw.
+5. Done 2026-12-02 (to be tried by hand): HUD scaling at high rows (`hud.rs`, F10 page HUD,
+   on by default). While a player's HUD draws (0x43ef30) its view's rectangle is divided by
+   s = rows / 600; pictures and text (0x456d20) get their place times s and a transform of s
+   (the game's own 16.16 matrix for turned pictures), the clip (0x456cf0) and the HUD's
+   primitive lists (needle, bars: flat triangles, `hud::list` from `gpu::list`) are scaled.
+   The screen's four rounded corners (0x436990) are scaled from the screen's edges. Seen at
+   1080 and 1440 rows, and two players (views side by side). Open: the race's end board (0x438a60: its
+   own 320x480 buffer, put into the frame buffer by the screen's height; not seen at high
+   rows), the debug text (0x43ec70) stays in pixels. Once a split screen race did not get
+   the chosen resolution and widescreen (2026-12-02, not seen again): each race's screen
+   setup writes "race screen: WxH (window WxH)" into the log.
 6. Done 2026-12-01 (to be tried by hand): speed at high resolution. At 2560x1440 the software
    renderer made 41..55 fps (63% in the perspective spans 0x4537dc, 14% our palette lookup,
    7% the game's copy into the back buffer). Now:

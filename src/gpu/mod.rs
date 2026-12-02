@@ -93,6 +93,7 @@ fn list(c: &mut Cpu, original: Us) {
         || !WORLD_RETURNS.iter().any(|r| r.at() == from)
         || !window::gl_here()
     {
+        crate::hud::list(l);
         call_original(c, original.at());
         return;
     }

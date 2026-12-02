@@ -103,7 +103,9 @@ const REGION: (u32, u32) = (0x4000_0000, 0x4100_0000);
 const ROW_TABLE: u32 = REGION.0;
 pub const FRAME_BUFFER: u32 = REGION.0 + 0x1_0000;
 const _: () = assert!(ROW_TABLE + 4 * MAX_ROWS + MAX_WIDTH <= FRAME_BUFFER);
-const _: () = assert!(FRAME_BUFFER + MAX_WIDTH * (MAX_ROWS + 2) <= REGION.1);
+/// A page of memory of the port's own (`hud.rs`), at the region's end.
+pub const SCRATCH: u32 = REGION.1 - 0x1000;
+const _: () = assert!(FRAME_BUFFER + MAX_WIDTH * (MAX_ROWS + 2) <= SCRATCH);
 
 /// `Game::moved_data`.
 pub fn moved() -> Vec<(u32, u32, u32)> {
@@ -181,6 +183,9 @@ fn size() -> (u32, u32) {
 
 pub fn race_screen(c: &mut Cpu) {
     let (w, h) = size();
+    // in the log: a race that once did not get its size (seen in split screen, not again)
+    let (ww, wh) = win32::platform::window::window_size();
+    eprintln!("race screen: {w}x{h} (window {ww}x{wh})");
     let changed = (w, h) != (WIDTH_4_3, HEIGHT);
     SETUP.store(if changed { w << 16 | h } else { 0 }, Ordering::Relaxed);
     call_original(c, RACE_SCREEN.at());

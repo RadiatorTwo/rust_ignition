@@ -10,6 +10,7 @@ mod clip;
 mod frames;
 mod gpu;
 mod hooks;
+mod hud;
 mod pad;
 mod pictures;
 mod screen;
@@ -140,6 +141,10 @@ impl Game for MyGame {
             options::Page {
                 title: "Renderer",
                 rows: gpu::options().into(),
+            },
+            options::Page {
+                title: "HUD",
+                rows: hud::options().into(),
             },
         ]
     }
