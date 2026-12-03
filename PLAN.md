@@ -90,7 +90,28 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
    for ~320 triangles, the CPU idle meanwhile). Blending batches read the picture itself after
    a glTextureBarrier instead of a copy made for each (`gl::texture_barrier`; the copy stays
    where the driver has no barrier): a race 8.5..8.8 -> 12.1 pictures a logic frame (+40%),
-   `RUSTIGNITION_GPU_CHECK` unchanged (2.0%). Next: no read back at all (the HUD on the GPU).
+   `RUSTIGNITION_GPU_CHECK` unchanged (2.0%). Still 46% of the game thread in glReadPixels
+   (437 fps). Next, in this order (agreed with the user: batches first, then decide):
+   a. Fewer batches: triangles whose bounds overlap nothing earlier in a batch need no
+      barrier between them; give each triangle a level (after every earlier overlapping one,
+      one more if it blends) and draw level by level, one draw each, instead of 130..200
+      draws with a barrier each (each barrier idles the GPU: guessed to be most of the wait,
+      count the batches and measure first). Depth state changes split batches too.
+   b. Then no read back at all, or a smaller one: either the HUD on the GPU (everything the
+      software writes after the 3D: pictures and text 0x456d20, the gauges' lists, corners
+      0x436990, the markers over the cars, the end board; some blend with what is under them),
+      or the read back one picture late (PBO and fence; the HUD of picture N over the 3D of
+      N-1: one picture more latency, markers a picture behind).
+   How it was measured: replay `boost.txt` (the user's settings, a savestate at the race's
+   start) with `RUSTIGNITION_SAMPLE=1 RUSTIGNITION_RACE_LOG=1`; old and new exe in turns,
+   twice each (the race's "pictures a logic frame" is the measure; the sample's fps include
+   the menus). Host addresses (`rust_ignition.exe+0x...`): a build with a link map
+   (`cargo rustc --release --bin rust_ignition --target-dir target/map -- -C
+   link-arg=/MAP:<file>`) profiled itself, base 0x140000000. Only the GPU renderer counts
+   (the user: performance work with it on, never the software renderer).
+   Seen on the way: a minimized test window (Resized 0x0) made `window_size()` fall back to
+   1280x960, so the race's screen setup took that size (window.rs `SIZE`); keeping the last
+   size on 0x0 did not cure all cases, discarded. Likely the split screen race of item 5.
 7. Play the whole game through (championship, all tracks, pursue mode).
 
 ## Learned
