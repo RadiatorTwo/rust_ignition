@@ -85,6 +85,12 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
    (the wheels' rims had been hidden by their treads, the wheels looked still and sunk into
    the ground); a triangle belongs to an object only when its corners agree (a point of
    another object at the same place had made cars vanish, or look turned, for a frame).
+   2026-12-03: profiled (replay, 800x600, GPU renderer): the game thread waited 60..65% of
+   its time in the driver, most of it in the read back's glReadPixels (the GPU's 0.35..0.57 ms
+   for ~320 triangles, the CPU idle meanwhile). Blending batches read the picture itself after
+   a glTextureBarrier instead of a copy made for each (`gl::texture_barrier`; the copy stays
+   where the driver has no barrier): a race 8.5..8.8 -> 12.1 pictures a logic frame (+40%),
+   `RUSTIGNITION_GPU_CHECK` unchanged (2.0%). Next: no read back at all (the HUD on the GPU).
 7. Play the whole game through (championship, all tracks, pursue mode).
 
 ## Learned

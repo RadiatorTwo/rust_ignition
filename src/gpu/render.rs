@@ -3,7 +3,7 @@
 use super::scene::{Depth, Scene, Vertex};
 use glow::HasContext;
 use std::collections::HashMap;
-use win32::platform::gl::{compile, uniform};
+use win32::platform::gl::{compile, has_texture_barrier, texture_barrier, uniform};
 use win32::platform::mem;
 
 const VS: &str = r#"
@@ -211,6 +211,8 @@ pub struct Renderer {
     verts: Vec<Vertex>,
     /// the geometry moved by this many pixels (x, y)
     shift: (f32, f32),
+    /// blending primitives read the picture itself after a texture barrier, not a copy of it
+    barrier: bool,
 }
 
 impl Renderer {
@@ -235,6 +237,7 @@ impl Renderer {
                 target: None,
                 verts: Vec::new(),
                 shift: SHIFT,
+                barrier: has_texture_barrier(),
             }
         }
     }
@@ -345,16 +348,18 @@ impl Renderer {
             );
             gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::STREAM_DRAW);
             gl.active_texture(glow::TEXTURE1);
-            gl.bind_texture(glow::TEXTURE_2D, Some(t.dst));
+            gl.bind_texture(glow::TEXTURE_2D, Some(if self.barrier { t.tex } else { t.dst }));
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D_ARRAY, Some(self.pages.tex));
             gl.uniform_1_i32(uniform(gl, self.prog, "pages").as_ref(), 0);
             gl.uniform_1_i32(uniform(gl, self.prog, "dst").as_ref(), 1);
             gl.uniform_2_f32(uniform(gl, self.prog, "size").as_ref(), w as f32, h as f32);
             gl.uniform_2_f32(uniform(gl, self.prog, "shift").as_ref(), self.shift.0, self.shift.1);
-            // batches in one draw each: a blending triangle reads a copy of the picture made
-            // at its batch's start, so it starts a new batch where it overlaps one before it in
-            // the batch (GL keeps the order of a draw's triangles)
+            // batches in one draw each: a blending triangle reads the picture as it was at its
+            // batch's start (after a texture barrier, else a copy of it), so it starts a new
+            // batch where it overlaps one before it in the batch (GL keeps the order of a
+            // draw's triangles, but a draw's own writes are not readable in it)
+            let barrier = self.barrier;
             let bbox = |t: &super::scene::Tri| {
                 let (xs, ys) = (t.v.map(|v| v.x), t.v.map(|v| v.y));
                 [
@@ -383,7 +388,9 @@ impl Renderer {
                 let ry0 = (reads[1].floor() as i32 - 1).max(y0);
                 let rx1 = (reads[2].ceil() as i32 + 1).min(x0 + sw);
                 let ry1 = (reads[3].ceil() as i32 + 1).min(y0 + sh);
-                if rx1 > rx0 && ry1 > ry0 {
+                if rx1 > rx0 && ry1 > ry0 && barrier {
+                    texture_barrier();
+                } else if rx1 > rx0 && ry1 > ry0 {
                     gl.active_texture(glow::TEXTURE1);
                     gl.copy_tex_sub_image_2d(
                         glow::TEXTURE_2D,

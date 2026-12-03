@@ -19,6 +19,39 @@ use winit::window::{Window, WindowAttributes};
 /// GLSL for desktop OpenGL 3.3 core.
 pub const GLSL: &str = "#version 330 core\n";
 
+/// glTextureBarrier (GL 4.5, ARB_texture_barrier) or glTextureBarrierNV, 0 if the driver has
+/// neither: glow does not offer it.
+static BARRIER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn load_barrier(display: &glutin::display::Display) {
+    use std::sync::atomic::Ordering;
+    if BARRIER.load(Ordering::Relaxed) != 0 {
+        return;
+    }
+    let f = [c"glTextureBarrier", c"glTextureBarrierNV"]
+        .into_iter()
+        .map(|n| display.get_proc_address(n) as usize)
+        .find(|&f| f != 0)
+        .unwrap_or(0);
+    BARRIER.store(f, Ordering::Relaxed);
+}
+
+/// Whether `texture_barrier` is there.
+pub fn has_texture_barrier() -> bool {
+    BARRIER.load(std::sync::atomic::Ordering::Relaxed) != 0
+}
+
+/// What earlier draws wrote into a texture made readable for the next draw that samples it
+/// while rendering into it (as long as no texel that draw reads is written by it too).
+pub fn texture_barrier() {
+    let f = BARRIER.load(std::sync::atomic::Ordering::Relaxed);
+    if f != 0 {
+        // SAFETY: the driver's glTextureBarrier(void)
+        let f: extern "system" fn() = unsafe { std::mem::transmute(f) };
+        f();
+    }
+}
+
 pub struct Gl {
     pub gl: glow::Context,
     /// boxed: the present thread's shared context draws to it too (`share`)
@@ -197,6 +230,7 @@ impl Gl {
         let _ = surface.set_swap_interval(&context, SwapInterval::DontWait);
         let gl =
             unsafe { glow::Context::from_loader_function_cstr(|s| display.get_proc_address(s)) };
+        load_barrier(&display);
         let blit = compile(&gl, BLIT_VS, BLIT_FS);
         let vao = unsafe { gl.create_vertex_array() }.expect("GL vertex array");
         let frame = texture(&gl, false);
@@ -706,6 +740,7 @@ impl SharedParts {
         let display = self.display;
         let gl =
             unsafe { glow::Context::from_loader_function_cstr(|s| display.get_proc_address(s)) };
+        load_barrier(&display);
         let vao = unsafe { gl.create_vertex_array() }.expect("GL vertex array");
         #[cfg(windows)]
         let _ = unsafe { &*self.surface }.set_swap_interval(&context, SwapInterval::DontWait);
