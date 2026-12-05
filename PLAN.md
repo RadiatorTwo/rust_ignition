@@ -77,11 +77,16 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
      the software as before. 2560x1440: 390..980 fps by the place on the track.
    - Effects (`src/gpu/effects.rs`, F10 page Effects, off by default; registry `GpuMsaa`,
      `GpuTextureFilter`): with either on, each batch is drawn first into a picture of colours
-     (RGBA16F, multisampled, its own depth), then into the indices as before (the colours
-     read the indices as they were at the batch's start). Textures: the pages through the
-     palette into an RGBA8 array with mipmaps (trilinear, anisotropic); through a blend table
-     four texels by hand: transparent adds nothing, its own index is opaque, anything else
-     adds its difference to the destination's palette colour. At the present (`gl::Layer`,
+     (RGBA16F, multisampled, its own depth), then into the indices as before. Textures: the
+     pages through the palette into an RGBA8 array with mipmaps (trilinear, anisotropic).
+     Blend tables (`src/gpu/blend.rs`, 2026-12-06): per source index and channel fitted as
+     add + mul * destination, drawn by dual-source blending (ONE, SRC1_COLOR) over the
+     colours; textures through a table baked into two layers (add, mul) with mipmaps.
+     Before, the colours took the table's index per pixel: smoke and fire were noise over the
+     ground (each ground index picked another palette entry) and showed the indices' edges
+     (user: bad with filtering). Sprites stay inside their rectangle in the page (no
+     neighbours bled in) and blended ones are read a mip level coarser (their dithered
+     pictures). Fit error: smoke ~8, fire ~20 of 255 (the fire table saturates). At the present (`gl::Layer`,
      `window::set_layer`) a pixel shows the colours where the frame still has the indices
      drawn (the HUD shows as it is). Seen in the user's replay at 2560x1440; not measured yet
      (each batch is two draws now, with a framebuffer and program switch).

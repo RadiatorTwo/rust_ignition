@@ -5,6 +5,7 @@
 //! start, as the batch's drawing of indices does), then into the indices. The colours are
 //! shown where the frame still has these indices after the HUD (`window::set_layer`).
 
+use super::blend::Blends;
 use super::scene::{Depth, Scene, Vertex};
 use glow::HasContext;
 use std::collections::HashMap;
@@ -16,6 +17,8 @@ layout(location = 0) in vec2 pos;
 layout(location = 1) in vec3 uvw;
 layout(location = 2) in vec3 kind;
 layout(location = 3) in vec2 zb;
+layout(location = 4) in vec4 rect;
+layout(location = 5) in float baked;
 uniform vec2 size;
 uniform vec2 shift;
 out vec2 uv;
@@ -23,6 +26,8 @@ flat out vec3 k;
 // 1 / depth, linear on the screen (0: none); the bias
 noperspective out float iz;
 flat out float bias;
+flat out vec4 r;
+flat out float slot;
 void main() {
     // GL's row k is the screen's row k: read back as the frame buffer has it
     vec2 n = (pos + shift) / size * 2.0 - 1.0;
@@ -32,6 +37,8 @@ void main() {
     k = kind;
     iz = zb.x > 0.0 ? 1.0 / zb.x : 0.0;
     bias = zb.y;
+    r = rect;
+    slot = baked;
 }
 "#;
 
@@ -62,15 +69,16 @@ void main() {
 }
 "#;
 
-/// The colours of a batch (`Colors`): what `FS` draws as indices, through the palette. Opaque
-/// colours have alpha 1; through a blend table a texel that leaves the destination as it was
-/// adds nothing, one that gives its own index is opaque, any other (shadows, glows) adds the
-/// difference its blending makes to the destination's palette colour (blended over the
-/// colours with ONE, ONE_MINUS_SRC_ALPHA: the target holds floats, so it may be negative).
+/// The colours of a batch (`Colors`): what `FS` draws as indices, in colours, drawn with
+/// dual-source blending (ONE, SRC1_COLOR: `o` added to the destination times `m`). Opaque
+/// primitives: their colour, nothing kept. Through a blend table: its fit (`blend.rs`), baked
+/// into the texture or, for flat ones, of their colour (`fits`: add in row 2 l, mul in 2 l + 1
+/// of the table's layer l).
 const FS_COLOR: &str = r#"
 uniform sampler2DArray pages;
-uniform sampler2D dst;
 uniform sampler2DArray colors;
+uniform sampler2DArray baked;
+uniform sampler2D fits;
 uniform sampler2D pal;
 // 0: the nearest texel, as the game; else filtered
 uniform int filtered;
@@ -78,7 +86,10 @@ in vec2 uv;
 flat in vec3 k;
 noperspective in float iz;
 flat in float bias;
-out vec4 o;
+flat in vec4 r;
+flat in float slot;
+layout(location = 0, index = 0) out vec4 o;
+layout(location = 0, index = 1) out vec4 m;
 int page(int layer, int x, int y) {
     return int(texelFetch(pages, ivec3(x & 255, y & 255, layer), 0).r * 255.0 + 0.5);
 }
@@ -86,59 +97,45 @@ int page(int layer, int x, int y) {
 vec3 rgb(int i) {
     return texelFetch(pal, ivec2(i, 0), 0).bgr;
 }
+// a texel of an array in colours: the nearest, or filtered; a sprite's (r: its rectangle) at
+// a level chosen here, at least `least`, and kept inside its rectangle, so neither its level
+// nor the bilinear reads the page's other pictures around it
+vec4 tex(sampler2DArray t, float layer, float least) {
+    if (filtered == 0) return texelFetch(t, ivec3(ivec2(floor(uv)) & 255, int(layer)), 0);
+    if (r.z <= r.x) return texture(t, vec3(uv / 256.0, layer));
+    vec2 dx = dFdx(uv), dy = dFdy(uv);
+    float lod = max(0.5 * log2(max(dot(dx, dx), dot(dy, dy))), least);
+    lod = min(lod, max(log2(min(r.z - r.x, r.w - r.y)) - 1.0, 0.0));
+    float h = 0.5 * exp2(ceil(lod));
+    vec2 mid = (r.xy + r.zw) * 0.5;
+    vec2 c = clamp(uv, min(r.xy + h, mid), max(r.zw - h, mid));
+    return textureLod(t, vec3(c / 256.0, layer), lod);
+}
 void main() {
     gl_FragDepth = iz > 0.0 ? clamp(log2(1.0 / iz) / 17.0 - bias, 0.0, 1.0) : gl_FragCoord.z;
     if (k.z < 0.0) {
         vec3 c;
         if (k.y >= 0.0) c = rgb(int(k.y));
-        else if (filtered != 0) c = texture(colors, vec3(uv / 256.0, k.x)).rgb;
+        else if (filtered != 0) c = tex(colors, k.x, 0.0).rgb;
         else c = rgb(page(int(k.x), int(floor(uv.x)), int(floor(uv.y))));
         o = vec4(c, 1.0);
+        m = vec4(0.0);
         return;
     }
-    int d = int(texelFetch(dst, ivec2(gl_FragCoord.xy), 0).r * 255.0 + 0.5);
-    vec3 dc = rgb(d);
-    // the texels and their weights: a flat colour, the nearest, or the four around (bilinear)
-    int s[4];
-    float w[4];
-    int n = 1;
+    vec3 add, mul;
     if (k.y >= 0.0) {
-        s[0] = int(k.y);
-        w[0] = 1.0;
-    } else if (filtered == 0) {
-        s[0] = page(int(k.x), int(floor(uv.x)), int(floor(uv.y)));
-        w[0] = 1.0;
+        add = texelFetch(fits, ivec2(int(k.y), 2 * int(k.z)), 0).rgb;
+        mul = texelFetch(fits, ivec2(int(k.y), 2 * int(k.z) + 1), 0).rgb;
     } else {
-        vec2 t = uv - 0.5;
-        ivec2 b = ivec2(floor(t));
-        vec2 f = t - vec2(b);
-        s[0] = page(int(k.x), b.x, b.y);
-        s[1] = page(int(k.x), b.x + 1, b.y);
-        s[2] = page(int(k.x), b.x, b.y + 1);
-        s[3] = page(int(k.x), b.x + 1, b.y + 1);
-        w[0] = (1.0 - f.x) * (1.0 - f.y);
-        w[1] = f.x * (1.0 - f.y);
-        w[2] = (1.0 - f.x) * f.y;
-        w[3] = f.x * f.y;
-        n = 4;
+        // blended sprites (smoke, fire, sparks) a level coarser: their pictures are dithered
+        add = tex(baked, 2.0 * slot, 1.0).rgb;
+        mul = tex(baked, 2.0 * slot + 1.0, 1.0).rgb * 2.0;
     }
-    vec3 sum = vec3(0.0);
-    float a = 0.0;
-    bool any = false;
-    for (int j = 0; j < n; j++) {
-        int r = page(int(k.z), d, s[j]);
-        if (r == d) continue;
-        any = true;
-        if (r == s[j]) {
-            sum += w[j] * rgb(r);
-            a += w[j];
-        } else {
-            sum += w[j] * (rgb(r) - dc);
-        }
-    }
-    // all transparent: no depth either (as `FS`)
-    if (!any) discard;
-    o = vec4(sum, a);
+    // transparent: no depth either (as `FS`)
+    if (all(lessThan(add, vec3(0.5 / 255.0))) && all(greaterThan(mul, vec3(1.0 - 1.0 / 255.0))))
+        discard;
+    o = vec4(add, 0.0);
+    m = vec4(mul, 1.0);
 }
 "#;
 
@@ -174,6 +171,10 @@ struct Pages {
     palette: Vec<u32>,
     filter: u32,
     mips: bool,
+    /// the last stamp given (a page's bytes or the palette changed)
+    stamp: u32,
+    /// the palette's stamp
+    palette_stamp: u32,
 }
 
 struct Page {
@@ -184,6 +185,8 @@ struct Page {
     seen: u32,
     /// whether the layer in colours is uploaded (with `Pages::palette`)
     colored: bool,
+    /// changes with the bytes (`Pages::stamp`)
+    stamp: u32,
 }
 
 const PAGE: usize = 0x1_0000;
@@ -219,6 +222,8 @@ impl Pages {
                 palette: Vec::new(),
                 filter: u32::MAX,
                 mips: false,
+                stamp: 0,
+                palette_stamp: 0,
             }
         }
     }
@@ -240,6 +245,8 @@ impl Pages {
                     if *p.bytes != *bytes {
                         p.bytes.copy_from_slice(bytes);
                         p.colored = false;
+                        self.stamp += 1;
+                        p.stamp = self.stamp;
                         upload(gl, self.tex, p.layer, bytes);
                     }
                 }
@@ -254,11 +261,13 @@ impl Pages {
                     self.layers.remove(&before);
                 }
                 upload(gl, self.tex, l, bytes);
+                self.stamp += 1;
                 self.layers.entry(a).or_insert(Page {
                     layer: l,
                     bytes: bytes.to_vec().into_boxed_slice(),
                     seen: list,
                     colored: false,
+                    stamp: self.stamp,
                 })
             }
         };
@@ -293,6 +302,8 @@ impl Pages {
         if self.palette != palette {
             self.palette = palette.to_vec();
             self.layers.values_mut().for_each(|p| p.colored = false);
+            self.stamp += 1;
+            self.palette_stamp = self.stamp;
         }
     }
 
@@ -309,20 +320,28 @@ impl Pages {
             }
             if self.filter != filter {
                 self.filter = filter;
-                let (min, mag) = if filter == 0 {
-                    (glow::NEAREST, glow::NEAREST)
-                } else {
-                    (glow::LINEAR_MIPMAP_LINEAR, glow::LINEAR)
-                };
-                let t = glow::TEXTURE_2D_ARRAY;
-                gl.tex_parameter_i32(t, glow::TEXTURE_MIN_FILTER, min as i32);
-                gl.tex_parameter_i32(t, glow::TEXTURE_MAG_FILTER, mag as i32);
-                if has_anisotropy(gl) {
-                    let most = gl.get_parameter_f32(glow::MAX_TEXTURE_MAX_ANISOTROPY_EXT);
-                    let n = (filter.max(1) as f32).min(most);
-                    gl.tex_parameter_f32(t, glow::TEXTURE_MAX_ANISOTROPY_EXT, n);
-                }
+                set_filter(gl, colors, filter);
             }
+        }
+    }
+}
+
+/// The filter of a texture array in colours (`effects::filter`).
+pub fn set_filter(gl: &glow::Context, tex: glow::Texture, filter: u32) {
+    unsafe {
+        let t = glow::TEXTURE_2D_ARRAY;
+        gl.bind_texture(t, Some(tex));
+        let (min, mag) = if filter == 0 {
+            (glow::NEAREST, glow::NEAREST)
+        } else {
+            (glow::LINEAR_MIPMAP_LINEAR, glow::LINEAR)
+        };
+        gl.tex_parameter_i32(t, glow::TEXTURE_MIN_FILTER, min as i32);
+        gl.tex_parameter_i32(t, glow::TEXTURE_MAG_FILTER, mag as i32);
+        if has_anisotropy(gl) {
+            let most = gl.get_parameter_f32(glow::MAX_TEXTURE_MAX_ANISOTROPY_EXT);
+            let n = (filter.max(1) as f32).min(most);
+            gl.tex_parameter_f32(t, glow::TEXTURE_MAX_ANISOTROPY_EXT, n);
         }
     }
 }
@@ -544,6 +563,8 @@ pub struct Renderer {
     vao: glow::VertexArray,
     vbo: glow::Buffer,
     pages: Pages,
+    /// the blend tables in colours (made at the first use)
+    blends: Option<Blends>,
     target: Option<Target>,
     colors: Option<Colors>,
     /// the palette as a texture (256 x 1), for the colours
@@ -566,7 +587,7 @@ impl Renderer {
             gl.bind_vertex_array(Some(vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
             let stride = size_of::<Vertex>() as i32;
-            for (i, n, at) in [(0, 2, 0), (1, 3, 8), (2, 3, 20), (3, 2, 32)] {
+            for (i, n, at) in [(0, 2, 0), (1, 3, 8), (2, 3, 20), (3, 2, 32), (4, 4, 40), (5, 1, 56)] {
                 gl.enable_vertex_attrib_array(i);
                 gl.vertex_attrib_pointer_f32(i, n, glow::FLOAT, false, stride, at);
             }
@@ -577,6 +598,7 @@ impl Renderer {
                 vao,
                 vbo,
                 pages: Pages::new(gl),
+                blends: None,
                 target: None,
                 colors: None,
                 pal: win32::platform::gl::texture(gl, false),
@@ -680,6 +702,10 @@ impl Renderer {
                 win32::platform::gl::upload(gl, self.pal, p, 256, 1);
             }
             let colored = self.colors.is_some();
+            if colored {
+                let b = self.blends.get_or_insert_with(|| Blends::new(gl));
+                b.set_palette(self.pages.palette_stamp);
+            }
             let t = self.target.as_ref().unwrap();
             // the corners with their pages' layers
             self.pages.next_list();
@@ -687,7 +713,7 @@ impl Renderer {
             let step = SAME_DEPTH.log2() / 17.0 / scene.tris.len().max(1) as f32;
             for (n, tri) in scene.tris.iter().enumerate() {
                 let page = if tri.page != 0 {
-                    // through a blend table the colours are made from the indices
+                    // through a blend table the colours are baked from the indices (`blend.rs`)
                     self.pages.layer(gl, tri.page, colored && tri.table == 0) as f32
                 } else {
                     0.0
@@ -697,9 +723,22 @@ impl Renderer {
                 } else {
                     -1.0
                 };
+                // in colours a blend table is its fits, a texture through one baked
+                let mut baked = 0.0;
+                if colored && tri.table != 0 {
+                    let (pages, b) = (&self.pages, self.blends.as_mut().unwrap());
+                    let t = &pages.layers[&tri.table];
+                    if tri.page == 0 {
+                        b.table(gl, table as u32, t.stamp, &t.bytes, &pages.palette);
+                    } else {
+                        let p = &pages.layers[&tri.page];
+                        baked = b.slot(gl, &p.bytes, p.stamp, &t.bytes, t.stamp, &pages.palette) as f32;
+                    }
+                }
                 for mut v in tri.v {
                     v.page = page;
                     v.table = table;
+                    v.baked = baked;
                     v.bias = n as f32 * step;
                     if tri.depth() == Depth::Test {
                         v.bias += TEST_NEARER.log2() / 17.0;
@@ -709,6 +748,7 @@ impl Renderer {
             }
             if colored {
                 self.pages.ready(gl, filter);
+                self.blends.as_mut().unwrap().set_filter(gl, filter);
             }
             let colors = self.colors.as_ref();
             gl.viewport(0, 0, w as i32, h as i32);
@@ -734,12 +774,18 @@ impl Renderer {
                 self.verts.len() * size_of::<Vertex>(),
             );
             gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::STREAM_DRAW);
-            // units: 0 the pages, 1 the indices drawn, 2 the pages in colours, 3 the palette
+            // units: 0 the pages, 1 the indices drawn, 2 the pages in colours, 3 the palette,
+            // 4 the textures baked through blend tables, 5 the tables' fits
             if colored {
+                let b = self.blends.as_ref().unwrap();
                 gl.active_texture(glow::TEXTURE2);
                 gl.bind_texture(glow::TEXTURE_2D_ARRAY, self.pages.colors);
                 gl.active_texture(glow::TEXTURE3);
                 gl.bind_texture(glow::TEXTURE_2D, Some(self.pal));
+                gl.active_texture(glow::TEXTURE4);
+                gl.bind_texture(glow::TEXTURE_2D_ARRAY, Some(b.baked_texture()));
+                gl.active_texture(glow::TEXTURE5);
+                gl.bind_texture(glow::TEXTURE_2D, Some(b.fits_texture()));
             }
             gl.active_texture(glow::TEXTURE1);
             gl.bind_texture(glow::TEXTURE_2D, Some(if self.barrier { t.tex } else { t.dst }));
@@ -758,6 +804,8 @@ impl Renderer {
                 let prog = self.color_prog;
                 gl.uniform_1_i32(uniform(gl, prog, "colors").as_ref(), 2);
                 gl.uniform_1_i32(uniform(gl, prog, "pal").as_ref(), 3);
+                gl.uniform_1_i32(uniform(gl, prog, "baked").as_ref(), 4);
+                gl.uniform_1_i32(uniform(gl, prog, "fits").as_ref(), 5);
                 gl.uniform_1_i32(uniform(gl, prog, "filtered").as_ref(), (filter > 0) as i32);
             }
             gl.use_program(Some(self.prog));
@@ -817,7 +865,7 @@ impl Renderer {
                     gl.bind_framebuffer(glow::FRAMEBUFFER, Some(c.fbo));
                     gl.use_program(Some(color_prog));
                     gl.enable(glow::BLEND);
-                    gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+                    gl.blend_func(glow::ONE, glow::SRC1_COLOR);
                     gl.draw_arrays(glow::TRIANGLES, first, count);
                     gl.disable(glow::BLEND);
                     gl.use_program(Some(prog));

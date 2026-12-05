@@ -137,8 +137,8 @@ fn perspective(tri: &mut Tri) {
 /// One corner: place in pixels, texture place in texels and w (the depth for textures that
 /// have one, see `perspective`; else 1), the texture page's layer (or -1), a flat
 /// colour (or -1), the blend table's layer (or -1), the depth for the depth test (0: the
-/// primitive has none) and the bias that lets later primitives win at the same depth. Layers
-/// and bias are set when the triangles are drawn.
+/// primitive has none) and the bias that lets later primitives win at the same depth, a
+/// sprite's rectangle. Layers, bias and slot are set when the triangles are drawn.
 #[derive(Clone, Copy, Default)]
 #[repr(C)]
 pub struct Vertex {
@@ -152,6 +152,11 @@ pub struct Vertex {
     pub table: f32,
     pub z: f32,
     pub bias: f32,
+    /// a sprite's texels in its page (u0, v0, u1, v1; empty for other primitives): filtering
+    /// reads none outside it
+    pub rect: [f32; 4],
+    /// the texture baked through its blend table (`blend.rs`): its slot, set when drawn
+    pub baked: f32,
 }
 
 /// A triangle and the pages it reads (guest addresses of the texture and the blend table, 0
@@ -358,7 +363,9 @@ impl Scene {
                     let (page, table) = (rec(6), rec(7));
                     // the depth of the point it stands at, all over (it faces the camera)
                     let z = at.get(&(w(3) as i32, w(4) as i32)).map_or(0.0, |s| s.z as f32);
-                    let [pa, pb, pc, pd] = [pa, pb, pc, pd].map(|v| Vertex { z, ..v });
+                    let (u0, v0, u1, v1) = (fx(u0), fx(v0), fx(u1), fx(v1));
+                    let rect = [u0.min(u1), v0.min(v1), u0.max(u1), v0.max(v1)];
+                    let [pa, pb, pc, pd] = [pa, pb, pc, pd].map(|v| Vertex { z, rect, ..v });
                     tris.push(Tri { kind: t, v: [pa, pb, pc], page, table, object: None });
                     tris.push(Tri { kind: t, v: [pb, pc, pd], page, table, object: None });
                 }

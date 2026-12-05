@@ -20,6 +20,7 @@
 //!
 //! `RUSTIGNITION_GPU_CHECK=<dir>` compares both renderers (`check.rs`).
 
+mod blend;
 mod check;
 pub mod effects;
 mod render;
