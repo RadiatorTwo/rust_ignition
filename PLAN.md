@@ -158,6 +158,11 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
   put at that depth: a triangle with such a corner has no true depth and is drawn without.
   Flat blended triangles (0x13: shadows, tyre marks; flat objects just over the ground) are
   tested only, 0.5% nearer, and write none.
+- Perspective (GPU renderer, 2026-12-05): the game makes a face perspective (0x14) only with
+  a key up to 720 and a material ([0x50dd28] +0x1e) below 100, 200 or 300..302; the others
+  are affine even near the camera (user: the textures slid as the camera moved). Every
+  textured triangle with its corners' true depths is now drawn with w = z
+  (`scene::perspective`). The software renderer stays as the original.
 - Geometry near the camera broke up (user, rand.txt: the rock beside the road before the
   bridge, both renderers). The transforms (0x449e70 inline, 0x44a900, 0x44a3d0, 0x44ae20)
   project at z = [0x50ddfc] (view +0x88 * 4 = 40, the camera's distance from the eye) +

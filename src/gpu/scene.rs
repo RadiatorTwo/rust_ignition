@@ -123,8 +123,19 @@ fn true_depths(tri: &mut Tri, at: &HashMap<(i32, i32), Seen>) {
     }
 }
 
-/// One corner: place in pixels, texture place in texels and w (the depth for perspective
-/// textures, 1 for affine ones and flat colours), the texture page's layer (or -1), a flat
+/// Every textured triangle with its corners' true depths drawn perspective-correct (w = z).
+/// The game draws only some so (0x44bb90: faces with a key up to 720 and of some materials;
+/// between keys 480 and 720 with their z pulled toward the mean), all others affine: their
+/// textures slid over the faces as the camera moved. Before `flat_objects`, which gives small
+/// objects one depth for the depth test only.
+fn perspective(tri: &mut Tri) {
+    if matches!(tri.kind, 0x11 | 0x12 | 0x14 | 0x15) && tri.has_depth() {
+        tri.v.iter_mut().for_each(|v| v.w = v.z);
+    }
+}
+
+/// One corner: place in pixels, texture place in texels and w (the depth for textures that
+/// have one, see `perspective`; else 1), the texture page's layer (or -1), a flat
 /// colour (or -1), the blend table's layer (or -1), the depth for the depth test (0: the
 /// primitive has none) and the bias that lets later primitives win at the same depth. Layers
 /// and bias are set when the triangles are drawn.
@@ -357,6 +368,7 @@ impl Scene {
         for tri in &mut tris {
             if !matches!(tri.kind, 0x00 | 0x02 | 0x07) {
                 true_depths(tri, &at);
+                perspective(tri);
             }
         }
         flat_objects(&mut tris);
