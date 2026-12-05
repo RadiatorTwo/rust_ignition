@@ -244,6 +244,13 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
   a turn in a logic frame at speed, and such an object was not put between frames at all,
   its place neither. The wheels jumped against the body. Now only that turn takes the
   newest value, the place is still interpolated.
+- Cars spun for a frame (user, again 2026-12-05, msaa.txt: right after the start; the
+  2026-12-02 entry above had not cured it). Objects' turns are tenths of a degree (0..3599,
+  never more in thousands of logged poses), not 4096 a turn: a body or wheel going from 5 to
+  3599 (-0.6 degrees) was put between frames as -502 of 4096, ~50 degrees there and back in
+  the pictures of one logic frame. Found by the frame buffer around the player's car written
+  out every picture and its main axis measured (a car turned against both neighbours), then
+  the poses of that picture logged. Before: 4 of 5 replays had it; after: 0 of 4.
 - The car still looked blurred: objects' places are whole units, the camera's are not. Put
   between frames and rounded, the car stood up to half a unit off, another way each picture
   (about 8 pixels at 960 rows behind the car, at ~1000 pictures a second a smear). The game
@@ -253,7 +260,7 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
   from picture to picture varied by up to 1 unit, now by ~0.01.
 - What the drawing reads: probed by changing one value, drawing again and comparing the
   frame buffer. The car records' doubles are not drawn at all. The renderer draws objects
-  (0x2a bytes, int place +0xc.., 16-bit turns +0x18.., 4096 a turn) that the logic places
+  (0x2a bytes, int place +0xc.., 16-bit turns +0x18.., 3600 a turn) that the logic places
   and moves (0x446eb0, 0x446f30), and reads the camera record (doubles) directly.
 - What the drawing changes: .data (put back by `Statics`) and the heap: the player's car
   record (a tyre mark ring counter +0x540, a counter +0x5f8, smoothed values +0x284/+0x290)

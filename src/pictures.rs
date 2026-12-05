@@ -6,7 +6,7 @@
 //! - Objects: the world's things the renderer draws (cars as a body, four wheels and a shadow,
 //!   and whatever else moves), records of 0x2a bytes in a grid. The logic places them
 //!   (0x446eb0) and moves them (0x446f30) with whole world units at +0xc, +0x10, +0x14 and
-//!   three turns at +0x18, +0x1a, +0x1c (16 bits, 4096 a full turn). The car records' own
+//!   three turns at +0x18, +0x1a, +0x1c (16 bits, 3600 a full turn: tenths of a degree). The car records' own
 //!   values (doubles) are not drawn.
 //! - The camera of each player (`CAMERAS`, records of 0xc8 bytes), doubles the drawing reads
 //!   directly: its place and turns.
@@ -51,8 +51,11 @@ const RADIANS: [u32; 2] = [0x8, 0x28];
 /// The most an object moves in a logic frame to be interpolated (world units): more is a
 /// jump (a car put back on the track).
 const MAX_STEP: i64 = 400;
-/// The most an object turns in a logic frame (of 4096) to have that turn interpolated.
-const MAX_TURN: i32 = 512;
+/// An object's full turn: its turns are tenths of a degree, 0..3599 (taken for 4096 they
+/// were put between frames the long way at 0: cars spun by ~50 degrees for a frame).
+const FULL_TURN: i32 = 3600;
+/// The most an object turns in a logic frame to have that turn interpolated (an eighth).
+const MAX_TURN: i32 = FULL_TURN / 8;
 
 /// Objects placed or moved by the logic since the last logic frame was noted.
 static MOVED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
@@ -249,8 +252,8 @@ fn mix_pose(a: &Pose, b: &Pose, t: f64) -> Option<(Pose, [f64; 3])> {
     let mut turn = [0i16; 3];
     for k in 0..3 {
         let (x, y) = (a.turn[k] as i32, b.turn[k] as i32);
-        // the short way: a turn of 4096 (and the 16 bits' own wrap) left out
-        let d = (y - x + 2048).rem_euclid(4096) - 2048;
+        // the short way: a full turn left out
+        let d = (y - x + FULL_TURN / 2).rem_euclid(FULL_TURN) - FULL_TURN / 2;
         if d.abs() > MAX_TURN {
             // a wheel at speed (more than an eighth of a turn a frame): which way it turned
             // cannot be told, so it shows the newest turn. The place is still put between
@@ -259,9 +262,9 @@ fn mix_pose(a: &Pose, b: &Pose, t: f64) -> Option<(Pose, [f64; 3])> {
             continue;
         }
         let v = x + (d as f64 * t).round() as i32;
-        // in the range the two values are in: 0..4095 stays there
-        turn[k] = if (0..4096).contains(&x) && (0..4096).contains(&y) {
-            v.rem_euclid(4096) as i16
+        // in the range the two values are in: 0..3599 stays there
+        turn[k] = if (0..FULL_TURN).contains(&x) && (0..FULL_TURN).contains(&y) {
+            v.rem_euclid(FULL_TURN) as i16
         } else {
             v as i16
         };
