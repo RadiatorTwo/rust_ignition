@@ -264,7 +264,7 @@ impl Blends {
 }
 
 /// An RGBA8 picture of `n` x `n` halved (the mean of each 2 x 2).
-fn half(px: &[u8], n: i32) -> Vec<u8> {
+pub fn half(px: &[u8], n: i32) -> Vec<u8> {
     let n = n as usize;
     let m = n / 2;
     let mut out = vec![0; m * m * 4];

@@ -279,6 +279,14 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
   so `objects_to_view` runs it per run of objects with the same fraction, the camera moved
   by it the other way. Measured with the user's recording: the car's step against the camera
   from picture to picture varied by up to 1 unit, now by ~0.01.
+- The race jerked now and then with effects on (user, 2026-12-06: "zuckt immer wieder mal").
+  Not the interpolation: pictures came every ~5 ms, but ~14 times in 11 s of race one took
+  17..28 ms, all of it in glReadPixels waiting for the GPU. Each was a glGenerateMipmap of
+  the whole array of pages in colours (256 layers) because one page had changed (a tyre
+  mark, a page seen for the first time). Now each layer's mipmaps are made on the CPU when
+  it is uploaded (`blend::half`). Measured with the user's msaa.txt (per picture its draw,
+  GPU and read back times): 14 such pictures before, 0 in two runs after, the median
+  unchanged. MSAA alone and filtering alone both had them, effects off none.
 - What the drawing reads: probed by changing one value, drawing again and comparing the
   frame buffer. The car records' doubles are not drawn at all. The renderer draws objects
   (0x2a bytes, int place +0xc.., 16-bit turns +0x18.., 3600 a turn) that the logic places

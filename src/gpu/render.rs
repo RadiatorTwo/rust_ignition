@@ -166,11 +166,10 @@ struct Pages {
     owners: Vec<u32>,
     next: u32,
     /// the pages in colours (made at the first use), the palette they are in, the filter
-    /// set on them (`effects::filter`), whether their mipmaps are to be made again
+    /// set on them (`effects::filter`)
     colors: Option<glow::Texture>,
     palette: Vec<u32>,
     filter: u32,
-    mips: bool,
     /// the last stamp given (a page's bytes or the palette changed)
     stamp: u32,
     /// the palette's stamp
@@ -191,6 +190,8 @@ struct Page {
 
 const PAGE: usize = 0x1_0000;
 const LAYERS: u32 = 256;
+/// The mip levels of the pages in colours: 256 x 256 down to 1 x 1.
+const MIP_LEVELS: i32 = 9;
 
 impl Pages {
     fn new(gl: &glow::Context) -> Pages {
@@ -221,7 +222,6 @@ impl Pages {
                 colors: None,
                 palette: Vec::new(),
                 filter: u32::MAX,
-                mips: false,
                 stamp: 0,
                 palette_stamp: 0,
             }
@@ -274,24 +274,33 @@ impl Pages {
         if colored && !p.colored {
             p.colored = true;
             let colors = *self.colors.get_or_insert_with(|| colors_array(gl));
-            let px: Vec<u8> = p.bytes.iter().flat_map(|&i| rgba(self.palette[i as usize])).collect();
+            let mut px: Vec<u8> =
+                p.bytes.iter().flat_map(|&i| rgba(self.palette[i as usize])).collect();
+            // its mipmaps made here, for this layer alone: glGenerateMipmap made them for all
+            // 256 layers whenever one page changed (a tyre mark), 17..28 ms of the GPU's time
+            // in one picture (the race jerked)
             unsafe {
                 gl.bind_texture(glow::TEXTURE_2D_ARRAY, Some(colors));
-                gl.tex_sub_image_3d(
-                    glow::TEXTURE_2D_ARRAY,
-                    0,
-                    0,
-                    0,
-                    p.layer as i32,
-                    256,
-                    256,
-                    1,
-                    glow::RGBA,
-                    glow::UNSIGNED_BYTE,
-                    glow::PixelUnpackData::Slice(Some(&px)),
-                );
+                for level in 0..MIP_LEVELS {
+                    let size = 256 >> level;
+                    if level > 0 {
+                        px = super::blend::half(&px, size * 2);
+                    }
+                    gl.tex_sub_image_3d(
+                        glow::TEXTURE_2D_ARRAY,
+                        level,
+                        0,
+                        0,
+                        p.layer as i32,
+                        size,
+                        size,
+                        1,
+                        glow::RGBA,
+                        glow::UNSIGNED_BYTE,
+                        glow::PixelUnpackData::Slice(Some(&px)),
+                    );
+                }
             }
-            self.mips = true;
         }
         p.layer
     }
@@ -307,21 +316,14 @@ impl Pages {
         }
     }
 
-    /// Before drawing in colours: the mipmaps made again if a page changed, the filter set.
+    /// Before drawing in colours: the filter set.
     fn ready(&mut self, gl: &glow::Context, filter: u32) {
         let Some(colors) = self.colors else {
             return;
         };
-        unsafe {
-            gl.bind_texture(glow::TEXTURE_2D_ARRAY, Some(colors));
-            if self.mips {
-                self.mips = false;
-                gl.generate_mipmap(glow::TEXTURE_2D_ARRAY);
-            }
-            if self.filter != filter {
-                self.filter = filter;
-                set_filter(gl, colors, filter);
-            }
+        if self.filter != filter {
+            self.filter = filter;
+            set_filter(gl, colors, filter);
         }
     }
 }
@@ -362,7 +364,7 @@ fn colors_array(gl: &glow::Context) -> glow::Texture {
         let tex = gl.create_texture().expect("GL texture");
         let t = glow::TEXTURE_2D_ARRAY;
         gl.bind_texture(t, Some(tex));
-        for level in 0..9 {
+        for level in 0..MIP_LEVELS {
             let n = 256 >> level;
             gl.tex_image_3d(
                 t,
@@ -377,7 +379,7 @@ fn colors_array(gl: &glow::Context) -> glow::Texture {
                 glow::PixelUnpackData::Slice(None),
             );
         }
-        gl.tex_parameter_i32(t, glow::TEXTURE_MAX_LEVEL, 8);
+        gl.tex_parameter_i32(t, glow::TEXTURE_MAX_LEVEL, MIP_LEVELS - 1);
         gl.tex_parameter_i32(t, glow::TEXTURE_WRAP_S, glow::REPEAT as i32);
         gl.tex_parameter_i32(t, glow::TEXTURE_WRAP_T, glow::REPEAT as i32);
         gl.tex_parameter_i32(t, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
