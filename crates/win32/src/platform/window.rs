@@ -808,6 +808,18 @@ pub fn show_texture(tex: glow::Texture, w: u32, h: u32, gamma: f32) {
 thread_local! {
     /// this thread's converter of 8-bit frames (`show_indexed`)
     static INDEXED: RefCell<Option<super::gl::Indexed>> = const { RefCell::new(None) };
+    /// colours for the next 8-bit frame this thread shows (`set_layer`)
+    static LAYER: RefCell<Option<super::gl::Layer>> = const { RefCell::new(None) };
+}
+
+/// Colours for a part of the next 8-bit frame this thread shows (`gl::Layer`), used once.
+pub fn set_layer(layer: Option<super::gl::Layer>) {
+    LAYER.set(layer);
+}
+
+/// The colours set for the next frame (`set_layer`), taken back.
+pub fn take_layer() -> Option<super::gl::Layer> {
+    LAYER.take()
 }
 
 /// Show an 8-bit frame of `w` x `h` indices (rows `pitch` bytes apart) through `palette` (0RGB
@@ -820,7 +832,7 @@ pub fn show_indexed(px: &[u8], pitch: u32, w: u32, h: u32, palette: &[u32]) -> b
     let Some(tex) = with_gl(|gl| {
         INDEXED.with_borrow_mut(|c| {
             c.get_or_insert_with(|| super::gl::Indexed::new(gl))
-                .convert(gl, px, pitch, w, h, palette)
+                .convert(gl, px, pitch, w, h, palette, LAYER.take().as_ref())
         })
     }) else {
         return false;

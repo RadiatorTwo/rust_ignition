@@ -21,6 +21,7 @@
 //! `RUSTIGNITION_GPU_CHECK=<dir>` compares both renderers (`check.rs`).
 
 mod check;
+pub mod effects;
 mod render;
 mod scene;
 
@@ -106,12 +107,13 @@ fn list(c: &mut Cpu, original: Us) {
         call_original(c, original.at());
         let sw = m.slice(target, (pitch * h) as usize);
         let mut gpu = sw.to_vec();
-        if draw(&scene, w, h, &mut gpu, pitch) {
+        if draw(&scene, w, h, &mut gpu, pitch, false) {
             check::compare(dir, sw, &gpu, pitch, w, h, &scene);
         }
         return;
     }
-    if !draw(&scene, w, h, m.slice(target, (pitch * h) as usize), pitch) {
+    let frame = m.slice(target, (pitch * h) as usize);
+    if !draw(&scene, w, h, frame, pitch, effects::any()) {
         call_original(c, original.at());
         return;
     }
@@ -120,12 +122,13 @@ fn list(c: &mut Cpu, original: Us) {
     c.r[ESP] += 4;
 }
 
-/// `scene` drawn by the GPU into `frame` (w x h, rows `pitch` apart).
-fn draw(scene: &scene::Scene, w: u32, h: u32, frame: &mut [u8], pitch: u32) -> bool {
+/// `scene` drawn by the GPU into `frame` (w x h, rows `pitch` apart); `effects`: in colours
+/// too (`effects.rs`).
+fn draw(scene: &scene::Scene, w: u32, h: u32, frame: &mut [u8], pitch: u32, effects: bool) -> bool {
     window::with_gl(|gl| {
         RENDER.with_borrow_mut(|r| {
             r.get_or_insert_with(|| render::Renderer::new(gl))
-                .draw(gl, scene, w, h, frame, pitch)
+                .draw(gl, scene, w, h, frame, pitch, effects)
         })
     }) == Some(true)
 }

@@ -1,10 +1,15 @@
 //! The GPU's drawing of a list: palette indices into an R8 target of the screen's size.
+//!
+//! With an effect on (`effects.rs`: anti-aliasing, texture filtering) each batch is drawn into
+//! a picture of colours as well, first (it reads the indices as they were at the batch's
+//! start, as the batch's drawing of indices does), then into the indices. The colours are
+//! shown where the frame still has these indices after the HUD (`window::set_layer`).
 
 use super::scene::{Depth, Scene, Vertex};
 use glow::HasContext;
 use std::collections::HashMap;
-use win32::platform::gl::{compile, has_texture_barrier, texture_barrier, uniform};
-use win32::platform::mem;
+use win32::platform::gl::{Layer, compile, has_texture_barrier, texture_barrier, uniform};
+use win32::platform::{mem, window};
 
 const VS: &str = r#"
 layout(location = 0) in vec2 pos;
@@ -57,6 +62,86 @@ void main() {
 }
 "#;
 
+/// The colours of a batch (`Colors`): what `FS` draws as indices, through the palette. Opaque
+/// colours have alpha 1; through a blend table a texel that leaves the destination as it was
+/// adds nothing, one that gives its own index is opaque, any other (shadows, glows) adds the
+/// difference its blending makes to the destination's palette colour (blended over the
+/// colours with ONE, ONE_MINUS_SRC_ALPHA: the target holds floats, so it may be negative).
+const FS_COLOR: &str = r#"
+uniform sampler2DArray pages;
+uniform sampler2D dst;
+uniform sampler2DArray colors;
+uniform sampler2D pal;
+// 0: the nearest texel, as the game; else filtered
+uniform int filtered;
+in vec2 uv;
+flat in vec3 k;
+noperspective in float iz;
+flat in float bias;
+out vec4 o;
+int page(int layer, int x, int y) {
+    return int(texelFetch(pages, ivec3(x & 255, y & 255, layer), 0).r * 255.0 + 0.5);
+}
+// palette entries are 0RGB words: their bytes are B G R 0
+vec3 rgb(int i) {
+    return texelFetch(pal, ivec2(i, 0), 0).bgr;
+}
+void main() {
+    gl_FragDepth = iz > 0.0 ? clamp(log2(1.0 / iz) / 17.0 - bias, 0.0, 1.0) : gl_FragCoord.z;
+    if (k.z < 0.0) {
+        vec3 c;
+        if (k.y >= 0.0) c = rgb(int(k.y));
+        else if (filtered != 0) c = texture(colors, vec3(uv / 256.0, k.x)).rgb;
+        else c = rgb(page(int(k.x), int(floor(uv.x)), int(floor(uv.y))));
+        o = vec4(c, 1.0);
+        return;
+    }
+    int d = int(texelFetch(dst, ivec2(gl_FragCoord.xy), 0).r * 255.0 + 0.5);
+    vec3 dc = rgb(d);
+    // the texels and their weights: a flat colour, the nearest, or the four around (bilinear)
+    int s[4];
+    float w[4];
+    int n = 1;
+    if (k.y >= 0.0) {
+        s[0] = int(k.y);
+        w[0] = 1.0;
+    } else if (filtered == 0) {
+        s[0] = page(int(k.x), int(floor(uv.x)), int(floor(uv.y)));
+        w[0] = 1.0;
+    } else {
+        vec2 t = uv - 0.5;
+        ivec2 b = ivec2(floor(t));
+        vec2 f = t - vec2(b);
+        s[0] = page(int(k.x), b.x, b.y);
+        s[1] = page(int(k.x), b.x + 1, b.y);
+        s[2] = page(int(k.x), b.x, b.y + 1);
+        s[3] = page(int(k.x), b.x + 1, b.y + 1);
+        w[0] = (1.0 - f.x) * (1.0 - f.y);
+        w[1] = f.x * (1.0 - f.y);
+        w[2] = (1.0 - f.x) * f.y;
+        w[3] = f.x * f.y;
+        n = 4;
+    }
+    vec3 sum = vec3(0.0);
+    float a = 0.0;
+    bool any = false;
+    for (int j = 0; j < n; j++) {
+        int r = page(int(k.z), d, s[j]);
+        if (r == d) continue;
+        any = true;
+        if (r == s[j]) {
+            sum += w[j] * rgb(r);
+            a += w[j];
+        } else {
+            sum += w[j] * (rgb(r) - dc);
+        }
+    }
+    // all transparent: no depth either (as `FS`)
+    if (!any) discard;
+    o = vec4(sum, a);
+}
+"#;
+
 /// The geometry moved by half a pixel up and left: the game's renderer takes a pixel's
 /// texture place at its corner, GL at its middle (compared with `RUSTIGNITION_GPU_CHECK`: 11%
 /// of the pixels differed, 3% this way, the rest mostly the perspective the game makes linear
@@ -72,16 +157,33 @@ const SAME_DEPTH: f32 = 1.01;
 const TEST_NEARER: f32 = 1.005;
 
 /// The game's 64 KB pages (textures, blend tables) as layers of a texture array, each
-/// uploaded again when its bytes changed.
+/// uploaded again when its bytes changed. Textures drawn in colours also in a second array
+/// through the palette, with mipmaps (`colored`).
 struct Pages {
     tex: glow::Texture,
-    /// page address -> layer, the bytes uploaded, the list they were last compared in
-    layers: HashMap<u32, (u32, Box<[u8]>, u32)>,
+    /// page address -> its layer
+    layers: HashMap<u32, Page>,
     /// the list being drawn (`next_list`)
     list: u32,
     /// layer -> page address
     owners: Vec<u32>,
     next: u32,
+    /// the pages in colours (made at the first use), the palette they are in, the filter
+    /// set on them (`effects::filter`), whether their mipmaps are to be made again
+    colors: Option<glow::Texture>,
+    palette: Vec<u32>,
+    filter: u32,
+    mips: bool,
+}
+
+struct Page {
+    layer: u32,
+    /// the bytes uploaded
+    bytes: Box<[u8]>,
+    /// the list they were last compared in
+    seen: u32,
+    /// whether the layer in colours is uploaded (with `Pages::palette`)
+    colored: bool,
 }
 
 const PAGE: usize = 0x1_0000;
@@ -113,6 +215,10 @@ impl Pages {
                 list: 0,
                 owners: vec![0; LAYERS as usize],
                 next: 0,
+                colors: None,
+                palette: Vec::new(),
+                filter: u32::MAX,
+                mips: false,
             }
         }
     }
@@ -123,28 +229,141 @@ impl Pages {
         self.list = self.list.wrapping_add(1);
     }
 
-    fn layer(&mut self, gl: &glow::Context, a: u32) -> u32 {
+    /// The page at `a` as a layer, uploaded if new or changed; `colored`: in colours too.
+    fn layer(&mut self, gl: &glow::Context, a: u32, colored: bool) -> u32 {
         let bytes = mem().slice(a, PAGE);
-        if let Some((l, old, seen)) = self.layers.get_mut(&a) {
-            if *seen != self.list {
-                *seen = self.list;
-                if **old != *bytes {
-                    old.copy_from_slice(bytes);
-                    upload(gl, self.tex, *l, bytes);
+        let list = self.list;
+        let p = match self.layers.get_mut(&a) {
+            Some(p) => {
+                if p.seen != list {
+                    p.seen = list;
+                    if *p.bytes != *bytes {
+                        p.bytes.copy_from_slice(bytes);
+                        p.colored = false;
+                        upload(gl, self.tex, p.layer, bytes);
+                    }
+                }
+                p
+            }
+            None => {
+                // a new page: the next layer, its page before forgotten
+                let l = self.next;
+                self.next = (self.next + 1) % LAYERS;
+                let before = std::mem::replace(&mut self.owners[l as usize], a);
+                if before != 0 {
+                    self.layers.remove(&before);
+                }
+                upload(gl, self.tex, l, bytes);
+                self.layers.entry(a).or_insert(Page {
+                    layer: l,
+                    bytes: bytes.to_vec().into_boxed_slice(),
+                    seen: list,
+                    colored: false,
+                })
+            }
+        };
+        if colored && !p.colored {
+            p.colored = true;
+            let colors = *self.colors.get_or_insert_with(|| colors_array(gl));
+            let px: Vec<u8> = p.bytes.iter().flat_map(|&i| rgba(self.palette[i as usize])).collect();
+            unsafe {
+                gl.bind_texture(glow::TEXTURE_2D_ARRAY, Some(colors));
+                gl.tex_sub_image_3d(
+                    glow::TEXTURE_2D_ARRAY,
+                    0,
+                    0,
+                    0,
+                    p.layer as i32,
+                    256,
+                    256,
+                    1,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelUnpackData::Slice(Some(&px)),
+                );
+            }
+            self.mips = true;
+        }
+        p.layer
+    }
+
+    /// The palette (256 0RGB words) the pages are drawn in colours with: all made again when
+    /// it changed.
+    fn set_palette(&mut self, palette: &[u32]) {
+        if self.palette != palette {
+            self.palette = palette.to_vec();
+            self.layers.values_mut().for_each(|p| p.colored = false);
+        }
+    }
+
+    /// Before drawing in colours: the mipmaps made again if a page changed, the filter set.
+    fn ready(&mut self, gl: &glow::Context, filter: u32) {
+        let Some(colors) = self.colors else {
+            return;
+        };
+        unsafe {
+            gl.bind_texture(glow::TEXTURE_2D_ARRAY, Some(colors));
+            if self.mips {
+                self.mips = false;
+                gl.generate_mipmap(glow::TEXTURE_2D_ARRAY);
+            }
+            if self.filter != filter {
+                self.filter = filter;
+                let (min, mag) = if filter == 0 {
+                    (glow::NEAREST, glow::NEAREST)
+                } else {
+                    (glow::LINEAR_MIPMAP_LINEAR, glow::LINEAR)
+                };
+                let t = glow::TEXTURE_2D_ARRAY;
+                gl.tex_parameter_i32(t, glow::TEXTURE_MIN_FILTER, min as i32);
+                gl.tex_parameter_i32(t, glow::TEXTURE_MAG_FILTER, mag as i32);
+                if has_anisotropy(gl) {
+                    let most = gl.get_parameter_f32(glow::MAX_TEXTURE_MAX_ANISOTROPY_EXT);
+                    let n = (filter.max(1) as f32).min(most);
+                    gl.tex_parameter_f32(t, glow::TEXTURE_MAX_ANISOTROPY_EXT, n);
                 }
             }
-            return *l;
         }
-        // a new page: the next layer, its page before forgotten
-        let l = self.next;
-        self.next = (self.next + 1) % LAYERS;
-        let before = std::mem::replace(&mut self.owners[l as usize], a);
-        if before != 0 {
-            self.layers.remove(&before);
+    }
+}
+
+fn has_anisotropy(gl: &glow::Context) -> bool {
+    gl.supported_extensions().iter().any(|e| e.ends_with("texture_filter_anisotropic"))
+}
+
+/// A palette entry (0RGB) as RGBA bytes.
+fn rgba(c: u32) -> [u8; 4] {
+    [(c >> 16) as u8, (c >> 8) as u8, c as u8, 255]
+}
+
+/// The texture array of the pages in colours: RGBA8 with mipmaps, repeating (texture places
+/// wrap at 256 as the game's).
+fn colors_array(gl: &glow::Context) -> glow::Texture {
+    unsafe {
+        let tex = gl.create_texture().expect("GL texture");
+        let t = glow::TEXTURE_2D_ARRAY;
+        gl.bind_texture(t, Some(tex));
+        for level in 0..9 {
+            let n = 256 >> level;
+            gl.tex_image_3d(
+                t,
+                level,
+                glow::RGBA8 as i32,
+                n,
+                n,
+                LAYERS as i32,
+                0,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(None),
+            );
         }
-        self.layers.insert(a, (l, bytes.to_vec().into_boxed_slice(), self.list));
-        upload(gl, self.tex, l, bytes);
-        l
+        gl.tex_parameter_i32(t, glow::TEXTURE_MAX_LEVEL, 8);
+        gl.tex_parameter_i32(t, glow::TEXTURE_WRAP_S, glow::REPEAT as i32);
+        gl.tex_parameter_i32(t, glow::TEXTURE_WRAP_T, glow::REPEAT as i32);
+        gl.tex_parameter_i32(t, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
+        gl.tex_parameter_i32(t, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
+        tex
     }
 }
 
@@ -202,12 +421,134 @@ struct Target {
     size: (u32, u32),
 }
 
+/// The picture in colours (effects on): drawn into `fbo` (multisampled renderbuffers, or
+/// `rgb` itself without anti-aliasing) with a depth of its own, `rgb` the picture shown
+/// (resolved into it through `resolve`). Kept like the indices: where nothing is drawn the
+/// last picture stays.
+struct Colors {
+    fbo: glow::Framebuffer,
+    color: Option<glow::Renderbuffer>,
+    depth: glow::Renderbuffer,
+    rgb: glow::Texture,
+    resolve: Option<glow::Framebuffer>,
+    size: (u32, u32),
+    samples: u32,
+}
+
+impl Colors {
+    fn new(gl: &glow::Context, (w, h): (u32, u32), samples: u32) -> Colors {
+        unsafe {
+            let rgb = gl.create_texture().expect("GL texture");
+            gl.bind_texture(glow::TEXTURE_2D, Some(rgb));
+            for p in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
+                gl.tex_parameter_i32(glow::TEXTURE_2D, p, glow::NEAREST as i32);
+            }
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RGBA16F as i32,
+                w as i32,
+                h as i32,
+                0,
+                glow::RGBA,
+                glow::FLOAT,
+                glow::PixelUnpackData::Slice(None),
+            );
+            let storage = |format| {
+                let rb = gl.create_renderbuffer().expect("GL renderbuffer");
+                gl.bind_renderbuffer(glow::RENDERBUFFER, Some(rb));
+                if samples > 0 {
+                    gl.renderbuffer_storage_multisample(
+                        glow::RENDERBUFFER,
+                        samples as i32,
+                        format,
+                        w as i32,
+                        h as i32,
+                    );
+                } else {
+                    gl.renderbuffer_storage(glow::RENDERBUFFER, format, w as i32, h as i32);
+                }
+                rb
+            };
+            let fbo = gl.create_framebuffer().expect("GL framebuffer");
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+            let (color, resolve) = if samples > 0 {
+                let c = storage(glow::RGBA16F);
+                gl.framebuffer_renderbuffer(
+                    glow::FRAMEBUFFER,
+                    glow::COLOR_ATTACHMENT0,
+                    glow::RENDERBUFFER,
+                    Some(c),
+                );
+                let r = gl.create_framebuffer().expect("GL framebuffer");
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(r));
+                gl.framebuffer_texture_2d(
+                    glow::FRAMEBUFFER,
+                    glow::COLOR_ATTACHMENT0,
+                    glow::TEXTURE_2D,
+                    Some(rgb),
+                    0,
+                );
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+                (Some(c), Some(r))
+            } else {
+                gl.framebuffer_texture_2d(
+                    glow::FRAMEBUFFER,
+                    glow::COLOR_ATTACHMENT0,
+                    glow::TEXTURE_2D,
+                    Some(rgb),
+                    0,
+                );
+                (None, None)
+            };
+            let depth = storage(glow::DEPTH_COMPONENT32F);
+            gl.framebuffer_renderbuffer(
+                glow::FRAMEBUFFER,
+                glow::DEPTH_ATTACHMENT,
+                glow::RENDERBUFFER,
+                Some(depth),
+            );
+            gl.disable(glow::SCISSOR_TEST);
+            gl.clear_color(0.0, 0.0, 0.0, 1.0);
+            gl.clear(glow::COLOR_BUFFER_BIT);
+            Colors {
+                fbo,
+                color,
+                depth,
+                rgb,
+                resolve,
+                size: (w, h),
+                samples,
+            }
+        }
+    }
+
+    fn delete(self, gl: &glow::Context) {
+        unsafe {
+            gl.delete_framebuffer(self.fbo);
+            if let Some(c) = self.color {
+                gl.delete_renderbuffer(c);
+            }
+            gl.delete_renderbuffer(self.depth);
+            gl.delete_texture(self.rgb);
+            if let Some(r) = self.resolve {
+                gl.delete_framebuffer(r);
+            }
+        }
+    }
+}
+
 pub struct Renderer {
     prog: glow::Program,
+    color_prog: glow::Program,
     vao: glow::VertexArray,
     vbo: glow::Buffer,
     pages: Pages,
     target: Option<Target>,
+    colors: Option<Colors>,
+    /// the palette as a texture (256 x 1), for the colours
+    pal: glow::Texture,
+    max_samples: u32,
     verts: Vec<Vertex>,
     /// the geometry moved by this many pixels (x, y)
     shift: (f32, f32),
@@ -219,6 +560,7 @@ impl Renderer {
     pub fn new(gl: &glow::Context) -> Renderer {
         unsafe {
             let prog = compile(gl, VS, FS);
+            let color_prog = compile(gl, VS, FS_COLOR);
             let vao = gl.create_vertex_array().expect("GL vertex array");
             let vbo = gl.create_buffer().expect("GL buffer");
             gl.bind_vertex_array(Some(vao));
@@ -231,10 +573,14 @@ impl Renderer {
             gl.bind_vertex_array(None);
             Renderer {
                 prog,
+                color_prog,
                 vao,
                 vbo,
                 pages: Pages::new(gl),
                 target: None,
+                colors: None,
+                pal: win32::platform::gl::texture(gl, false),
+                max_samples: gl.get_parameter_i32(glow::MAX_SAMPLES).max(0) as u32,
                 verts: Vec::new(),
                 shift: SHIFT,
                 barrier: has_texture_barrier(),
@@ -244,6 +590,8 @@ impl Renderer {
 
     /// Draw `scene` into the target of w x h (made anew at another size) and read its clip
     /// rectangle back into `frame` (the frame buffer: rows `pitch` bytes apart, from its first).
+    /// `effects`: in colours too (anti-aliasing, filtering; `effects.rs`), shown over the frame.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
         gl: &glow::Context,
@@ -252,6 +600,7 @@ impl Renderer {
         h: u32,
         frame: &mut [u8],
         pitch: u32,
+        effects: bool,
     ) -> bool {
         let [x0, y0, x1, y1] = scene.clip;
         let (x0, y0) = (x0.max(0), y0.max(0));
@@ -260,6 +609,14 @@ impl Renderer {
         if sw <= 0 || sh <= 0 || frame.len() < ((y1 as u32) * pitch + x1 as u32 + 1) as usize {
             return false;
         }
+        // the colours need the palette
+        let palette = effects
+            .then(win32::platform::ddraw::primary_palette)
+            .flatten()
+            .map(|mut p| {
+                p.resize(256, 0);
+                p
+            });
         unsafe {
             if self.target.as_ref().is_none_or(|t| t.size != (w, h)) {
                 if let Some(t) = self.target.take() {
@@ -295,6 +652,7 @@ impl Renderer {
                 // cleared once: as the game's frame buffer, the picture keeps what the last
                 // one drew where nothing is drawn (holes in a track's geometry show what was
                 // there, not black)
+                gl.disable(glow::SCISSOR_TEST);
                 gl.clear_color(0.0, 0.0, 0.0, 1.0);
                 gl.clear(glow::COLOR_BUFFER_BIT);
                 self.target = Some(Target {
@@ -305,15 +663,37 @@ impl Renderer {
                     size: (w, h),
                 });
             }
+            let samples = super::effects::msaa().min(self.max_samples);
+            if palette.is_none()
+                || self.colors.as_ref().is_some_and(|c| c.size != (w, h) || c.samples != samples)
+            {
+                if let Some(c) = self.colors.take() {
+                    c.delete(gl);
+                }
+            }
+            let filter = super::effects::filter();
+            if let Some(p) = &palette {
+                if self.colors.is_none() {
+                    self.colors = Some(Colors::new(gl, (w, h), samples));
+                }
+                self.pages.set_palette(p);
+                win32::platform::gl::upload(gl, self.pal, p, 256, 1);
+            }
+            let colored = self.colors.is_some();
             let t = self.target.as_ref().unwrap();
             // the corners with their pages' layers
             self.pages.next_list();
             self.verts.clear();
             let step = SAME_DEPTH.log2() / 17.0 / scene.tris.len().max(1) as f32;
             for (n, tri) in scene.tris.iter().enumerate() {
-                let page = if tri.page != 0 { self.pages.layer(gl, tri.page) as f32 } else { 0.0 };
+                let page = if tri.page != 0 {
+                    // through a blend table the colours are made from the indices
+                    self.pages.layer(gl, tri.page, colored && tri.table == 0) as f32
+                } else {
+                    0.0
+                };
                 let table = if tri.table != 0 {
-                    self.pages.layer(gl, tri.table) as f32
+                    self.pages.layer(gl, tri.table, false) as f32
                 } else {
                     -1.0
                 };
@@ -327,7 +707,10 @@ impl Renderer {
                     self.verts.push(v);
                 }
             }
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(t.fbo));
+            if colored {
+                self.pages.ready(gl, filter);
+            }
+            let colors = self.colors.as_ref();
             gl.viewport(0, 0, w as i32, h as i32);
             gl.enable(glow::SCISSOR_TEST);
             gl.scissor(x0, y0, sw, sh);
@@ -337,9 +720,13 @@ impl Renderer {
             // the depth anew for each list (the picture is kept, see above)
             gl.depth_mask(true);
             gl.clear_depth_f32(1.0);
+            if let Some(c) = colors {
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(c.fbo));
+                gl.clear(glow::DEPTH_BUFFER_BIT);
+            }
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(t.fbo));
             gl.clear(glow::DEPTH_BUFFER_BIT);
             gl.depth_func(glow::LEQUAL);
-            gl.use_program(Some(self.prog));
             gl.bind_vertex_array(Some(self.vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vbo));
             let bytes = std::slice::from_raw_parts(
@@ -347,14 +734,33 @@ impl Renderer {
                 self.verts.len() * size_of::<Vertex>(),
             );
             gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::STREAM_DRAW);
+            // units: 0 the pages, 1 the indices drawn, 2 the pages in colours, 3 the palette
+            if colored {
+                gl.active_texture(glow::TEXTURE2);
+                gl.bind_texture(glow::TEXTURE_2D_ARRAY, self.pages.colors);
+                gl.active_texture(glow::TEXTURE3);
+                gl.bind_texture(glow::TEXTURE_2D, Some(self.pal));
+            }
             gl.active_texture(glow::TEXTURE1);
             gl.bind_texture(glow::TEXTURE_2D, Some(if self.barrier { t.tex } else { t.dst }));
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D_ARRAY, Some(self.pages.tex));
-            gl.uniform_1_i32(uniform(gl, self.prog, "pages").as_ref(), 0);
-            gl.uniform_1_i32(uniform(gl, self.prog, "dst").as_ref(), 1);
-            gl.uniform_2_f32(uniform(gl, self.prog, "size").as_ref(), w as f32, h as f32);
-            gl.uniform_2_f32(uniform(gl, self.prog, "shift").as_ref(), self.shift.0, self.shift.1);
+            let progs: &[glow::Program] =
+                if colored { &[self.prog, self.color_prog] } else { &[self.prog] };
+            for &prog in progs {
+                gl.use_program(Some(prog));
+                gl.uniform_1_i32(uniform(gl, prog, "pages").as_ref(), 0);
+                gl.uniform_1_i32(uniform(gl, prog, "dst").as_ref(), 1);
+                gl.uniform_2_f32(uniform(gl, prog, "size").as_ref(), w as f32, h as f32);
+                gl.uniform_2_f32(uniform(gl, prog, "shift").as_ref(), self.shift.0, self.shift.1);
+            }
+            if colored {
+                let prog = self.color_prog;
+                gl.uniform_1_i32(uniform(gl, prog, "colors").as_ref(), 2);
+                gl.uniform_1_i32(uniform(gl, prog, "pal").as_ref(), 3);
+                gl.uniform_1_i32(uniform(gl, prog, "filtered").as_ref(), (filter > 0) as i32);
+            }
+            gl.use_program(Some(self.prog));
             // batches in one draw each: a blending triangle reads the picture as it was at its
             // batch's start (after a texture barrier, else a copy of it), so it starts a new
             // batch where it overlaps one before it in the batch (GL keeps the order of a
@@ -372,6 +778,7 @@ impl Renderer {
             let overlap = |a: &[f32; 4], b: &[f32; 4]| {
                 a[0] <= b[2] + 1.0 && b[0] <= a[2] + 1.0 && a[1] <= b[3] + 1.0 && b[1] <= a[3] + 1.0
             };
+            let (prog, color_prog) = (self.prog, self.color_prog);
             // `reads`: the union of the batch's blending triangles' bounds (empty: none)
             // `depth`: how the batch's triangles meet the depth
             let flush = |from: usize, to: usize, reads: [f32; 4], depth: Depth| {
@@ -404,7 +811,19 @@ impl Renderer {
                     );
                     gl.active_texture(glow::TEXTURE0);
                 }
-                gl.draw_arrays(glow::TRIANGLES, 3 * from as i32, 3 * (to - from) as i32);
+                let (first, count) = (3 * from as i32, 3 * (to - from) as i32);
+                // the colours first: they read the indices as they were at the batch's start
+                if let Some(c) = colors {
+                    gl.bind_framebuffer(glow::FRAMEBUFFER, Some(c.fbo));
+                    gl.use_program(Some(color_prog));
+                    gl.enable(glow::BLEND);
+                    gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+                    gl.draw_arrays(glow::TRIANGLES, first, count);
+                    gl.disable(glow::BLEND);
+                    gl.use_program(Some(prog));
+                    gl.bind_framebuffer(glow::FRAMEBUFFER, Some(t.fbo));
+                }
+                gl.draw_arrays(glow::TRIANGLES, first, count);
             };
             const NONE: [f32; 4] = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
             let union = |a: [f32; 4], b: [f32; 4]| {
@@ -435,6 +854,37 @@ impl Renderer {
             flush(start, scene.tris.len(), reads, depth);
             gl.disable(glow::DEPTH_TEST);
             gl.depth_mask(true);
+            // the colours resolved, and shown where the frame keeps these indices
+            if let (Some(c), Some(p)) = (colors, palette) {
+                if let Some(r) = c.resolve {
+                    gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(c.fbo));
+                    gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(r));
+                    let (bx1, by1) = (x1 + 1, y1 + 1);
+                    gl.blit_framebuffer(
+                        x0,
+                        y0,
+                        bx1,
+                        by1,
+                        x0,
+                        y0,
+                        bx1,
+                        by1,
+                        glow::COLOR_BUFFER_BIT,
+                        glow::NEAREST,
+                    );
+                    gl.bind_framebuffer(glow::FRAMEBUFFER, Some(t.fbo));
+                }
+                // the views of one frame (two players: two lists) gather
+                let mut rects = window::take_layer().map(|l| l.rects).unwrap_or_default();
+                rects.push([x0, y0, x1, y1]);
+                window::set_layer(Some(Layer {
+                    before: t.tex,
+                    rgb: c.rgb,
+                    size: (w, h),
+                    rects,
+                    palette: p,
+                }));
+            }
             // the picture into the frame buffer, row for row as it has them
             gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
             gl.pixel_store_i32(glow::PACK_ROW_LENGTH, pitch as i32);

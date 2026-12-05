@@ -836,16 +836,45 @@ const INDEXED_FS: &str = r#"
 uniform sampler2D idx;
 uniform sampler2D pal;
 uniform int rows;
+// a layer of colours (`Layer`): its indices, its colours, the rectangles it covers
+uniform sampler2D before;
+uniform sampler2D rgb;
+uniform int nrects;
+uniform ivec4 rects[4];
 out vec4 color;
 void main() {
     // the picture's first row at the bottom, as rendered textures have it
     ivec2 p = ivec2(gl_FragCoord.xy);
     p.y = rows - 1 - p.y;
     int i = int(texelFetch(idx, p, 0).r * 255.0 + 0.5);
+    for (int r = 0; r < nrects; r++) {
+        ivec4 q = rects[r];
+        if (p.x >= q.x && p.y >= q.y && p.x <= q.z && p.y <= q.w
+            && int(texelFetch(before, p, 0).r * 255.0 + 0.5) == i) {
+            color = vec4(clamp(texelFetch(rgb, p, 0).rgb, 0.0, 1.0), 1.0);
+            return;
+        }
+    }
     // palette entries are 0RGB words: their bytes are B G R 0
     color = vec4(texelFetch(pal, ivec2(i, 0), 0).bgr, 1.0);
 }
 "#;
+
+/// Colours drawn for a part of an 8-bit frame (a GPU renderer's 3D with effects), shown in
+/// place of the frame's palette colours where the frame still has the indices drawn with
+/// them (what the game drew over them later, a HUD, shows as it is). Textures of the context
+/// that shows the frame, rows as the frame has them (the first in GL's first).
+pub struct Layer {
+    /// the indices drawn (R8), w x h
+    pub before: glow::Texture,
+    /// the colours drawn, w x h
+    pub rgb: glow::Texture,
+    pub size: (u32, u32),
+    /// the rectangles drawn (x0, y0, x1, y1 inclusive), at most 4
+    pub rects: Vec<[i32; 4]>,
+    /// the palette the colours were made with (shown only with it)
+    pub palette: Vec<u32>,
+}
 
 /// 8-bit frames (DirectDraw with a palette) made into pictures on the GPU: the indices and the
 /// palette are uploaded (a quarter of the bytes of 0RGB words, and no lookup per pixel on the
@@ -889,6 +918,7 @@ impl Indexed {
         w: u32,
         h: u32,
         palette: &[u32],
+        layer: Option<&Layer>,
     ) -> glow::Texture {
         unsafe {
             gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
@@ -963,6 +993,26 @@ impl Indexed {
             gl.uniform_1_i32(uniform(gl, self.prog, "idx").as_ref(), 0);
             gl.uniform_1_i32(uniform(gl, self.prog, "pal").as_ref(), 1);
             gl.uniform_1_i32(uniform(gl, self.prog, "rows").as_ref(), h as i32);
+            let layer = layer.filter(|l| l.size == (w, h) && l.palette[..] == self.palette[..]);
+            let rects: &[[i32; 4]] = match layer {
+                Some(l) => &l.rects[..l.rects.len().min(4)],
+                None => &[],
+            };
+            if let Some(l) = layer {
+                gl.active_texture(glow::TEXTURE2);
+                gl.bind_texture(glow::TEXTURE_2D, Some(l.before));
+                gl.active_texture(glow::TEXTURE3);
+                gl.bind_texture(glow::TEXTURE_2D, Some(l.rgb));
+                gl.active_texture(glow::TEXTURE0);
+            }
+            gl.uniform_1_i32(uniform(gl, self.prog, "before").as_ref(), 2);
+            gl.uniform_1_i32(uniform(gl, self.prog, "rgb").as_ref(), 3);
+            gl.uniform_1_i32(uniform(gl, self.prog, "nrects").as_ref(), rects.len() as i32);
+            for (k, r) in rects.iter().enumerate() {
+                const NAMES: [&str; 4] = ["rects[0]", "rects[1]", "rects[2]", "rects[3]"];
+                let at = uniform(gl, self.prog, NAMES[k]);
+                gl.uniform_4_i32(at.as_ref(), r[0], r[1], r[2], r[3]);
+            }
             gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
         }

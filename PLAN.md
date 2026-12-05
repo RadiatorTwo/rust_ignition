@@ -30,6 +30,7 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
 - [x] widescreen (Hor+), resolution up to 2160 rows (settings menu), HUD scaled
 - [x] gamepad
 - [x] GPU renderer for the race's 3D, switchable (F10, page Renderer)
+- [x] Effects of the GPU renderer: anti-aliasing (MSAA) and texture filtering (F10, page Effects)
 - [ ] release (tag `v*`)
 
 ## Next (suggested order)
@@ -74,6 +75,16 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
    - GPU renderer (`src/gpu/`, F10 page Renderer, off by default): the 3D lists drawn by
      OpenGL in palette indices and read back into the frame buffer, the HUD drawn over it by
      the software as before. 2560x1440: 390..980 fps by the place on the track.
+   - Effects (`src/gpu/effects.rs`, F10 page Effects, off by default; registry `GpuMsaa`,
+     `GpuTextureFilter`): with either on, each batch is drawn first into a picture of colours
+     (RGBA16F, multisampled, its own depth), then into the indices as before (the colours
+     read the indices as they were at the batch's start). Textures: the pages through the
+     palette into an RGBA8 array with mipmaps (trilinear, anisotropic); through a blend table
+     four texels by hand: transparent adds nothing, its own index is opaque, anything else
+     adds its difference to the destination's palette colour. At the present (`gl::Layer`,
+     `window::set_layer`) a pixel shows the colours where the frame still has the indices
+     drawn (the HUD shows as it is). Seen in the user's replay at 2560x1440; not measured yet
+     (each batch is two draws now, with a framebuffer and program switch).
    Open: the read back (~0.6 ms a picture, its latency) is now the largest item; places with
    much smoke make 130..200 batches a list (each blending triangle that overlaps one before
    it in its batch starts a new one). `RUSTIGNITION_GPU_CHECK`: ~3% of pixels differ (edges,

@@ -146,6 +146,10 @@ impl Game for MyGame {
                 title: "HUD",
                 rows: hud::options().into(),
             },
+            options::Page {
+                title: "Effects",
+                rows: gpu::effects::options().into(),
+            },
         ]
     }
 

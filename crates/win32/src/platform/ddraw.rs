@@ -101,6 +101,13 @@ pub fn flip_from(pixels: u32, src: u32, pitch: u32, w: u32, h: u32) -> bool {
     fits
 }
 
+/// The primary surface's palette (256 entries of 0RGB), if it has one.
+pub fn primary_palette() -> Option<Vec<u32>> {
+    let d = dd();
+    let s = d.surfaces.get(&d.primary)?;
+    d.palettes.get(&s.palette).cloned()
+}
+
 fn dd() -> MutexGuard<'static, DirectDraw> {
     DD.lock().unwrap_or_else(|e| e.into_inner())
 }
