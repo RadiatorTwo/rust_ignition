@@ -157,6 +157,10 @@ pub struct Vertex {
     pub rect: [f32; 4],
     /// the texture baked through its blend table (`blend.rs`): its slot, set when drawn
     pub baked: f32,
+    /// the primitive's clip rectangle (x0, y0, x1, y1 inclusive pixels): nothing outside it
+    pub clip: [f32; 4],
+    /// 1: a picture of the HUD (in colours unfiltered, as the game draws it)
+    pub hud: f32,
 }
 
 /// A triangle and the pages it reads (guest addresses of the texture and the blend table, 0
@@ -240,8 +244,17 @@ impl Scene {
     /// The list's primitives (`list`: the pointers), in its clip rectangle; `shades` the list's
     /// colour table (header +0xc, the background's colour is in it).
     pub fn read(list: u32, clip: [i32; 4], shades: u32) -> Scene {
+        Scene::read_as(list, clip, shades, true)
+    }
+
+    /// A list drawn over the picture (the HUD's): no depth, pictures unfiltered.
+    pub fn read_flat(list: u32, clip: [i32; 4], shades: u32) -> Scene {
+        Scene::read_as(list, clip, shades, false)
+    }
+
+    fn read_as(list: u32, clip: [i32; 4], shades: u32, world: bool) -> Scene {
         let m = mem();
-        let at = depths();
+        let at = if world { depths() } else { HashMap::new() };
         let mut tris = Vec::new();
         let mut p = list;
         loop {
@@ -337,50 +350,80 @@ impl Scene {
                 // corners: place - anchor through the matrix, then the width along (a, b) and
                 // the height along (c, d); drawn as two blended triangles (0x455648).
                 0x07 => {
-                    let (r, mx) = (w(1), w(2));
-                    let rec = |k: u32| m.rd32(r + 4 * k);
-                    let [a, b, c, d] = [0, 1, 2, 3].map(|k| m.rd32(mx + 4 * k));
-                    let (ax, ay) = (rec(0).wrapping_neg(), rec(1).wrapping_neg());
-                    let (u0, v0, u1, v1) = (rec(2), rec(3), rec(4), rec(5));
-                    let (wd, ht) = (u1.wrapping_sub(u0), v1.wrapping_sub(v0));
-                    let p0x = mul(ax, a) + mul(ay, c) + w(3) as i32;
-                    let p0y = mul(ax, b) + mul(ay, d) + w(4) as i32;
-                    let (wx, wy) = (mul(wd, a), mul(wd, b));
-                    let (hx, hy) = (mul(ht, c), mul(ht, d));
-                    let corner = |x: i32, y: i32, u: u32, v: u32| Vertex {
-                        x: x as f32 / 256.0,
-                        y: y as f32 / 256.0,
-                        u: fx(u),
-                        v: fx(v),
-                        w: 1.0,
-                        color: -1.0,
-                        ..Default::default()
-                    };
-                    let pa = corner(p0x, p0y, u0, v0);
-                    let pb = corner(p0x + wx, p0y + wy, u1, v0);
-                    let pc = corner(p0x + hx, p0y + hy, u0, v1);
-                    let pd = corner(p0x + wx + hx, p0y + wy + hy, u1, v1);
-                    let (page, table) = (rec(6), rec(7));
+                    let mx = w(2);
+                    let matrix = [0, 1, 2, 3].map(|k| m.rd32(mx + 4 * k));
                     // the depth of the point it stands at, all over (it faces the camera)
                     let z = at.get(&(w(3) as i32, w(4) as i32)).map_or(0.0, |s| s.z as f32);
-                    let (u0, v0, u1, v1) = (fx(u0), fx(v0), fx(u1), fx(v1));
-                    let rect = [u0.min(u1), v0.min(v1), u0.max(u1), v0.max(v1)];
-                    let [pa, pb, pc, pd] = [pa, pb, pc, pd].map(|v| Vertex { z, rect, ..v });
-                    tris.push(Tri { kind: t, v: [pa, pb, pc], page, table, object: None });
-                    tris.push(Tri { kind: t, v: [pb, pc, pd], page, table, object: None });
+                    let mut two = sprite(w(1), matrix, w(3), w(4));
+                    two.iter_mut().flat_map(|t| t.v.iter_mut()).for_each(|v| v.z = z);
+                    tris.extend(two);
                 }
                 _ => missing(t),
             }
         }
-        for tri in &mut tris {
-            if !matches!(tri.kind, 0x00 | 0x02 | 0x07) {
-                true_depths(tri, &at);
-                perspective(tri);
+        if world {
+            for tri in &mut tris {
+                if !matches!(tri.kind, 0x00 | 0x02 | 0x07) {
+                    true_depths(tri, &at);
+                    perspective(tri);
+                }
+            }
+            flat_objects(&mut tris);
+        }
+        let c = clip.map(|v| v as f32);
+        for v in tris.iter_mut().flat_map(|t| t.v.iter_mut()) {
+            v.clip = c;
+            if !world {
+                v.z = 0.0;
+                v.hud = 1.0;
             }
         }
-        flat_objects(&mut tris);
         Scene { tris, clip }
     }
+}
+
+/// A rectangle (x0, y0, x1, y1: pixels' edges) of one colour, without depth.
+pub fn fill(r: [f32; 4], color: u32) -> Vec<Tri> {
+    let mut tris = Vec::new();
+    rect(&mut tris, 0, r, color, 0);
+    tris
+}
+
+/// A sprite: its record (`r`: anchor x, y; u0, v0, u1, v1 (8.8); the texture page; the blend
+/// table), a 2x2 matrix (16.16: a, b, c, d), its place x, y (24.8). The corners: place - anchor
+/// through the matrix, then the width along (a, b) and the height along (c, d); drawn as two
+/// blended triangles (0x455648), without depth.
+pub fn sprite(r: u32, [a, b, c, d]: [u32; 4], x: u32, y: u32) -> [Tri; 2] {
+    let m = mem();
+    let rec = |k: u32| m.rd32(r + 4 * k);
+    let (ax, ay) = (rec(0).wrapping_neg(), rec(1).wrapping_neg());
+    let (u0, v0, u1, v1) = (rec(2), rec(3), rec(4), rec(5));
+    let (wd, ht) = (u1.wrapping_sub(u0), v1.wrapping_sub(v0));
+    let p0x = mul(ax, a) + mul(ay, c) + x as i32;
+    let p0y = mul(ax, b) + mul(ay, d) + y as i32;
+    let (wx, wy) = (mul(wd, a), mul(wd, b));
+    let (hx, hy) = (mul(ht, c), mul(ht, d));
+    let corner = |x: i32, y: i32, u: u32, v: u32| Vertex {
+        x: x as f32 / 256.0,
+        y: y as f32 / 256.0,
+        u: fx(u),
+        v: fx(v),
+        w: 1.0,
+        color: -1.0,
+        ..Default::default()
+    };
+    let pa = corner(p0x, p0y, u0, v0);
+    let pb = corner(p0x + wx, p0y + wy, u1, v0);
+    let pc = corner(p0x + hx, p0y + hy, u0, v1);
+    let pd = corner(p0x + wx + hx, p0y + wy + hy, u1, v1);
+    let (page, table) = (rec(6), rec(7));
+    let (u0, v0, u1, v1) = (fx(u0), fx(v0), fx(u1), fx(v1));
+    let rect = [u0.min(u1), v0.min(v1), u0.max(u1), v0.max(v1)];
+    let [pa, pb, pc, pd] = [pa, pb, pc, pd].map(|v| Vertex { rect, ..v });
+    [
+        Tri { kind: 7, v: [pa, pb, pc], page, table, object: None },
+        Tri { kind: 7, v: [pb, pc, pd], page, table, object: None },
+    ]
 }
 
 /// A type not drawn yet: named once.

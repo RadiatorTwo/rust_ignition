@@ -839,6 +839,8 @@ uniform int rows;
 // a layer of colours (`Layer`): its indices, its colours, the rectangles it covers
 uniform sampler2D before;
 uniform sampler2D rgb;
+uniform int own;
+uniform int hasrgb;
 uniform int nrects;
 uniform ivec4 rects[4];
 out vec4 color;
@@ -849,10 +851,16 @@ void main() {
     int i = int(texelFetch(idx, p, 0).r * 255.0 + 0.5);
     for (int r = 0; r < nrects; r++) {
         ivec4 q = rects[r];
-        if (p.x >= q.x && p.y >= q.y && p.x <= q.z && p.y <= q.w
-            && int(texelFetch(before, p, 0).r * 255.0 + 0.5) == i) {
-            color = vec4(clamp(texelFetch(rgb, p, 0).rgb, 0.0, 1.0), 1.0);
-            return;
+        if (p.x >= q.x && p.y >= q.y && p.x <= q.z && p.y <= q.w) {
+            int b = int(texelFetch(before, p, 0).r * 255.0 + 0.5);
+            if (own != 0) i = b;
+            if (b == i) {
+                if (hasrgb != 0) {
+                    color = vec4(clamp(texelFetch(rgb, p, 0).rgb, 0.0, 1.0), 1.0);
+                    return;
+                }
+                break;
+            }
         }
     }
     // palette entries are 0RGB words: their bytes are B G R 0
@@ -860,20 +868,45 @@ void main() {
 }
 "#;
 
-/// Colours drawn for a part of an 8-bit frame (a GPU renderer's 3D with effects), shown in
-/// place of the frame's palette colours where the frame still has the indices drawn with
-/// them (what the game drew over them later, a HUD, shows as it is). Textures of the context
-/// that shows the frame, rows as the frame has them (the first in GL's first).
+/// A part of an 8-bit frame a GPU renderer drew. With `own` the frame shows there the
+/// layer's indices (`before`) and colours (`rgb`, else the indices through the frame's
+/// palette), whatever the frame's bytes are (nothing was read back into them). Without, the
+/// colours show in place of the frame's palette colours where the frame still has the indices
+/// drawn with them (what the game drew over them later, a HUD, shows as it is). Textures of
+/// the context that shows the frame, rows as the frame has them (the first in GL's first).
 pub struct Layer {
     /// the indices drawn (R8), w x h
     pub before: glow::Texture,
-    /// the colours drawn, w x h
-    pub rgb: glow::Texture,
+    /// the colours drawn, w x h (none: the indices through the palette; only with `own`)
+    pub rgb: Option<glow::Texture>,
+    /// the frame's picture in the rectangles is the layer's
+    pub own: bool,
     pub size: (u32, u32),
     /// the rectangles drawn (x0, y0, x1, y1 inclusive), at most 4
     pub rects: Vec<[i32; 4]>,
     /// the palette the colours were made with (shown only with it)
     pub palette: Vec<u32>,
+}
+
+/// Whether the rectangles (x0, y0, x1, y1 inclusive) together cover w x h: views side by
+/// side or one over the other, each the whole width or height.
+fn covers(rects: &[[i32; 4]], w: u32, h: u32) -> bool {
+    let (w, h) = (w as i32, h as i32);
+    let full = |a: usize, b: usize, n: i32| {
+        let mut spans: Vec<(i32, i32)> = rects.iter().map(|r| (r[a], r[b])).collect();
+        spans.sort_unstable();
+        let mut reach = 0;
+        for (lo, hi) in spans {
+            if lo > reach {
+                return false;
+            }
+            reach = reach.max(hi + 1);
+        }
+        reach >= n
+    };
+    let rows = rects.iter().all(|r| r[1] <= 0 && r[3] >= h - 1);
+    let cols = rects.iter().all(|r| r[0] <= 0 && r[2] >= w - 1);
+    (rows && full(0, 2, w)) || (cols && full(1, 3, h))
 }
 
 /// 8-bit frames (DirectDraw with a palette) made into pictures on the GPU: the indices and the
@@ -920,23 +953,27 @@ impl Indexed {
         palette: &[u32],
         layer: Option<&Layer>,
     ) -> glow::Texture {
+        // the layer's own picture over the whole frame: the frame's bytes are not needed
+        let covered = layer.is_some_and(|l| l.own && l.size == (w, h) && covers(&l.rects, w, h));
         unsafe {
             gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
             gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, pitch as i32);
             gl.bind_texture(glow::TEXTURE_2D, Some(self.idx));
             let data = glow::PixelUnpackData::Slice(Some(px));
             if self.size == (w, h) {
-                gl.tex_sub_image_2d(
-                    glow::TEXTURE_2D,
-                    0,
-                    0,
-                    0,
-                    w as i32,
-                    h as i32,
-                    glow::RED,
-                    glow::UNSIGNED_BYTE,
-                    data,
-                );
+                if !covered {
+                    gl.tex_sub_image_2d(
+                        glow::TEXTURE_2D,
+                        0,
+                        0,
+                        0,
+                        w as i32,
+                        h as i32,
+                        glow::RED,
+                        glow::UNSIGNED_BYTE,
+                        data,
+                    );
+                }
             } else {
                 gl.tex_image_2d(
                     glow::TEXTURE_2D,
@@ -993,7 +1030,10 @@ impl Indexed {
             gl.uniform_1_i32(uniform(gl, self.prog, "idx").as_ref(), 0);
             gl.uniform_1_i32(uniform(gl, self.prog, "pal").as_ref(), 1);
             gl.uniform_1_i32(uniform(gl, self.prog, "rows").as_ref(), h as i32);
-            let layer = layer.filter(|l| l.size == (w, h) && l.palette[..] == self.palette[..]);
+            // colours made with another palette are not shown (its indices are)
+            let layer = layer.filter(|l| {
+                l.size == (w, h) && (l.rgb.is_none() || l.palette[..] == self.palette[..])
+            });
             let rects: &[[i32; 4]] = match layer {
                 Some(l) => &l.rects[..l.rects.len().min(4)],
                 None => &[],
@@ -1002,9 +1042,12 @@ impl Indexed {
                 gl.active_texture(glow::TEXTURE2);
                 gl.bind_texture(glow::TEXTURE_2D, Some(l.before));
                 gl.active_texture(glow::TEXTURE3);
-                gl.bind_texture(glow::TEXTURE_2D, Some(l.rgb));
+                gl.bind_texture(glow::TEXTURE_2D, l.rgb);
                 gl.active_texture(glow::TEXTURE0);
             }
+            let (own, rgb) = layer.map_or((false, false), |l| (l.own, l.rgb.is_some()));
+            gl.uniform_1_i32(uniform(gl, self.prog, "own").as_ref(), own as i32);
+            gl.uniform_1_i32(uniform(gl, self.prog, "hasrgb").as_ref(), rgb as i32);
             gl.uniform_1_i32(uniform(gl, self.prog, "before").as_ref(), 2);
             gl.uniform_1_i32(uniform(gl, self.prog, "rgb").as_ref(), 3);
             gl.uniform_1_i32(uniform(gl, self.prog, "nrects").as_ref(), rects.len() as i32);
@@ -1017,5 +1060,22 @@ impl Indexed {
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
         }
         self.out
+    }
+}
+
+#[cfg(test)]
+mod covers_tests {
+    use super::covers;
+
+    #[test]
+    fn views_cover_the_frame() {
+        assert!(covers(&[[0, 0, 799, 599]], 800, 600));
+        // side by side, one over the other
+        assert!(covers(&[[0, 0, 399, 599], [400, 0, 799, 599]], 800, 600));
+        assert!(covers(&[[0, 300, 799, 599], [0, 0, 799, 299]], 800, 600));
+        // a gap, a part of the height
+        assert!(!covers(&[[0, 0, 398, 599], [400, 0, 799, 599]], 800, 600));
+        assert!(!covers(&[[0, 0, 799, 500]], 800, 600));
+        assert!(!covers(&[], 800, 600));
     }
 }

@@ -126,11 +126,23 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
       where there is smoke). `RUSTIGNITION_GPU_CHECK` unchanged (old and new 20.4%; the 2%
       above likely before the perspective-correct drawing, e25ce0d). The race log prints batches and
       triangles a list.
-   b. Then no read back at all, or a smaller one: either the HUD on the GPU (everything the
-      software writes after the 3D: pictures and text 0x456d20, the gauges' lists, corners
-      0x436990, the markers over the cars, the end board; some blend with what is under them),
-      or the read back one picture late (PBO and fence; the HUD of picture N over the 3D of
-      N-1: one picture more latency, markers a picture behind).
+   b. Done 2026-12-07 (user's choice: the HUD on the GPU, no extra latency). The race's
+      picture is no longer read back (`gpu/mod.rs` `Picture`): the views' 3D drawn, then what
+      goes over them gathered and drawn at the frame's end without depth: the HUD's lists
+      (0x438030 to the frame buffer, not a view's), its pictures and text (0x457370 in Rust:
+      the type-7 sprite record the game builds, `scene::sprite`; clip from 0x457020, per
+      vertex), the line between two views (0x437ff9, the game's own loop: its pages are not
+      checked). The present shows the GPU's indices and colours in the views' rectangles
+      (`gl::Layer::own`; the frame buffer's upload skipped when they cover it). The HUD in
+      colours exactly as the game (the table with the indices under it, palette colours, the
+      nearest texel; filtered and fitted the glass of the speedometer showed other colours),
+      sprites' texels kept inside their rectangle (a line of the page's next picture along the
+      scaled HUD). Writers of the frame buffer itself (the iris 0x438210, the end board
+      0x438a60, the debug text 0x43ec70) read the picture back first (`gpu::sync`) and the
+      rest of that frame is drawn as before. The frame buffer's write watch logs a writer
+      missed. Replay `boost.txt` (MSAA 8, filter 16, 2560x1440): 4.5..5.5 -> 6.4..8.3 pictures
+      a logic frame; effects off 9.4..11.6. Seen: split screen, the race start (iris). Not
+      seen: the end board, the pause menu, one player.
    How it was measured: replay `boost.txt` (the user's settings, a savestate at the race's
    start) with `RUSTIGNITION_SAMPLE=1 RUSTIGNITION_RACE_LOG=1`; old and new exe in turns,
    twice each (the race's "pictures a logic frame" is the measure; the sample's fps include

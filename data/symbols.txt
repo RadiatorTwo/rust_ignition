@@ -77,3 +77,9 @@
 0x438a60 race_results  the race's end board: drawn into a 320x480 buffer [0x563d40] (0x456cc0 switches the screen), then into the frame buffer by the screen's size
 0x553770 hud_layout_a  pointer: HUD offsets for the resolution (text places +0x10/+0x14, ...)
 0x553780 hud_layout_b  pointer: HUD offsets for the resolution (speedometer +0x14.., bars +0x44..)
+0x457370 picture_draw  the picture [0x50ebfc] = {place (x, y 24.8), record, transform or 0}: builds a type-7 sprite record at 0x4ba758 (anchor, u0 v0 u1 v1, page, blend table [0x63f2d8]) from the texture record (0x4612e0) and draws the command 0x4ba778 through 0x465bb5 (port: on the GPU while the race's picture is there)
+0x4612e0 texture_record  cdecl (out, number): the texture's 0x40-byte record from [0x52038c][number] (count [0x520388], none: 0x51fb88): +4 width, +8 height, +0x10 u | v << 8 | page
+0x457020 sprite_clip_set  the pictures' clip rectangle: x0 [0x63f2c0], y0 [0x63f2b8], x1 [0x63f2bc], y1 [0x63f2b4] (x1, y1 past the last pixel)
+0x437ff9 split_line  end of race_draw: with [0x55306c] 1 and [0x552f58] 0 (two views side by side) two columns of colour 0 written down the middle of the frame buffer (port: drawn on the GPU)
+0x447150 ?  called after a view's 3D in race_draw; writes no pixels
+0x4222b0 ?  race start, when the iris countdown [0x552f4c] runs out; writes no pixels

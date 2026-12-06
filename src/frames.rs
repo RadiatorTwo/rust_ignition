@@ -281,6 +281,13 @@ pub fn race_draw(c: &mut Cpu) {
             b as f64 / l,
             t as f64 / l
         );
+        let (dr, rd) = (crate::gpu::DRAW_US.swap(0, Ordering::Relaxed), crate::gpu::READ_US.swap(0, Ordering::Relaxed));
+        eprintln!(
+            "  picture {:.2} ms; a list: GPU draw {:.2} ms, read back {:.2} ms",
+            360.0 * 1000.0 / 36.0 / d.max(1) as f64,
+            dr as f64 / 1000.0 / l,
+            rd as f64 / 1000.0 / l
+        );
     }
     let alpha = LOGIC.alpha(PACER.next_shown());
     crate::pictures::draw(alpha, || call_original(c, RACE_DRAW.at()));

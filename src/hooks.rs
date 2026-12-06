@@ -38,6 +38,9 @@ pub fn all() -> Vec<(u32, Hook)> {
         (crate::pad::CONTROL, crate::pad::control),
         (crate::gpu::LIST_RACE, crate::gpu::list_race),
         (crate::gpu::LIST_OTHER, crate::gpu::list_other),
+        (crate::gpu::PICTURE_DRAW, crate::gpu::picture_draw),
+        (crate::gpu::DEBUG_TEXT, crate::gpu::debug_text),
+        (crate::gpu::RESULTS, crate::gpu::results),
         (BACKDROP_STEP, backdrop_step),
         (BLIT, blit),
     ];
@@ -92,6 +95,10 @@ fn blit(c: &mut Cpu) {
         // the whole frame into the back buffer before a flip: shown from where it is
         let whole = a[7] == 0 && a[8] == 0;
         let rows = if whole && ddraw::flip_from(dst, src, a[1], a[4], a[5]) { 0 } else { a[5] };
+        // a picture of the GPU's: shown as it is, or read back to be copied
+        if a[0] == crate::screen::FRAME_BUFFER {
+            crate::gpu::frame_done(rows == 0);
+        }
         for _ in 0..rows as i32 {
             let row = m.slice(src, n).as_ptr();
             // SAFETY: both rows lie in guest memory (they may not overlap: the frame buffer

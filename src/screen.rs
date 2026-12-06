@@ -247,6 +247,8 @@ pub fn screen(c: &mut Cpu) {
         m.wr32(esp + 12, w);
         m.wr32(esp + 16, h);
     }
+    let buffer = win32::platform::arg(c, 0);
+    crate::gpu::SCREEN_BUFFER.store(buffer, std::sync::atomic::Ordering::Relaxed);
     call_original(c, SCREEN.at());
 }
 
@@ -263,6 +265,8 @@ const IRIS_TABLE: Us = Us(0x5dfe64);
 const MASK_WIDTH: i32 = 800;
 
 pub fn iris(c: &mut Cpu) {
+    // it blends the picture: read back from the GPU first
+    crate::gpu::sync();
     let m = mem();
     let size = win32::platform::arg(c, 0) as i32;
     let (w, h) = (m.rd32(SCREEN_WIDTH.at()) as i32, m.rd32(SCREEN_HEIGHT.at()) as i32);

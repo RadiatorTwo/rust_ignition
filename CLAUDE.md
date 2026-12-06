@@ -65,8 +65,10 @@ boundaries (`data/functions.json`) and our notes by address (`data/symbols.txt`)
   `pictures.rs`, PLAN "Learned"). Every flip is paced (F10: VSync, Max FPS).
 - Renderer: DirectDraw only, a software renderer in hand-written assembly. No Glide, no D3D.
   The port has a GPU renderer for the race's 3D (`src/gpu/`, F10 page Renderer, off by
-  default): the game's primitive lists drawn by OpenGL in palette indices, read back into the
-  frame buffer before the HUD. `RUSTIGNITION_GPU=1` turns it on for a test run,
+  default): the game's primitive lists drawn by OpenGL in palette indices. The HUD (its lists
+  and pictures, 0x457370) goes to the GPU too and the present shows the GPU's picture; only
+  what writes the frame buffer itself (iris, end board, debug text) has it read back first
+  (`gpu::sync`). A missed writer is logged ("pages of the frame buffer written"). `RUSTIGNITION_GPU=1` turns it on for a test run,
   `RUSTIGNITION_GPU_CHECK=<dir>` draws both and compares them.
 - Code outside executable sections (`Game::code_in_data`): a decoder at 0x499abc..0x499b95
   in .data (jump table behind it), and the whole section `code` (0x64e000..0x64f597,

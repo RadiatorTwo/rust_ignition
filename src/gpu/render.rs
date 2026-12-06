@@ -6,7 +6,7 @@
 //! shown where the frame still has these indices after the HUD (`window::set_layer`).
 
 use super::blend::Blends;
-use super::scene::{Depth, Scene, Vertex};
+use super::scene::{Depth, Scene, Tri, Vertex};
 use glow::HasContext;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -20,6 +20,8 @@ layout(location = 2) in vec3 kind;
 layout(location = 3) in vec2 zb;
 layout(location = 4) in vec4 rect;
 layout(location = 5) in float baked;
+layout(location = 6) in vec4 clip;
+layout(location = 7) in float hud;
 uniform vec2 size;
 uniform vec2 shift;
 out vec2 uv;
@@ -29,6 +31,8 @@ noperspective out float iz;
 flat out float bias;
 flat out vec4 r;
 flat out float slot;
+flat out vec4 cl;
+flat out float flat2d;
 void main() {
     // GL's row k is the screen's row k: read back as the frame buffer has it
     vec2 n = (pos + shift) / size * 2.0 - 1.0;
@@ -40,6 +44,8 @@ void main() {
     bias = zb.y;
     r = rect;
     slot = baked;
+    cl = clip;
+    flat2d = hud;
 }
 "#;
 
@@ -50,13 +56,25 @@ in vec2 uv;
 flat in vec3 k;
 noperspective in float iz;
 flat in float bias;
+flat in vec4 cl;
+flat in vec4 r;
 out vec4 o;
 int page(int layer, int x, int y) {
     return int(texelFetch(pages, ivec3(x & 255, y & 255, layer), 0).r * 255.0 + 0.5);
 }
+// the texel at uv, a sprite's (r: its rectangle) inside it (at its edges the next picture in
+// the page showed, a line along the HUD's scaled pictures)
+ivec2 texel() {
+    vec2 t = r.z > r.x ? clamp(uv, r.xy, r.zw - 1.0 / 64.0) : uv;
+    return ivec2(floor(t));
+}
 void main() {
+    // the primitive's clip rectangle (x0, y0, x1, y1 inclusive)
+    vec2 f = gl_FragCoord.xy;
+    if (f.x < cl.x || f.y < cl.y || f.x > cl.z + 1.0 || f.y > cl.w + 1.0) discard;
     // k: the texture's layer, a flat colour (or -1), the blend table's layer (or -1)
-    int s = k.y >= 0.0 ? int(k.y) : page(int(k.x), int(floor(uv.x)), int(floor(uv.y)));
+    ivec2 at = texel();
+    int s = k.y >= 0.0 ? int(k.y) : page(int(k.x), at.x, at.y);
     if (k.z >= 0.0) {
         int d = int(texelFetch(dst, ivec2(gl_FragCoord.xy), 0).r * 255.0 + 0.5);
         s = page(int(k.z), d, s);
@@ -81,6 +99,8 @@ uniform sampler2DArray colors;
 uniform sampler2DArray baked;
 uniform sampler2D fits;
 uniform sampler2D pal;
+// the indices drawn (as `FS` reads them)
+uniform sampler2D dst;
 // 0: the nearest texel, as the game; else filtered
 uniform int filtered;
 in vec2 uv;
@@ -89,6 +109,9 @@ noperspective in float iz;
 flat in float bias;
 flat in vec4 r;
 flat in float slot;
+flat in vec4 cl;
+// 1: a picture of the HUD (the nearest texel, as the game, also with filtering on)
+flat in float flat2d;
 layout(location = 0, index = 0) out vec4 o;
 layout(location = 0, index = 1) out vec4 m;
 int page(int layer, int x, int y) {
@@ -101,8 +124,13 @@ vec3 rgb(int i) {
 // a texel of an array in colours: the nearest, or filtered; a sprite's (r: its rectangle) at
 // a level chosen here, at least `least`, and kept inside its rectangle, so neither its level
 // nor the bilinear reads the page's other pictures around it
+int filt;
+ivec2 texel() {
+    vec2 t = r.z > r.x ? clamp(uv, r.xy, r.zw - 1.0 / 64.0) : uv;
+    return ivec2(floor(t));
+}
 vec4 tex(sampler2DArray t, float layer, float least) {
-    if (filtered == 0) return texelFetch(t, ivec3(ivec2(floor(uv)) & 255, int(layer)), 0);
+    if (filt == 0) return texelFetch(t, ivec3(texel() & 255, int(layer)), 0);
     if (r.z <= r.x) return texture(t, vec3(uv / 256.0, layer));
     vec2 dx = dFdx(uv), dy = dFdy(uv);
     float lod = max(0.5 * log2(max(dot(dx, dx), dot(dy, dy))), least);
@@ -113,12 +141,29 @@ vec4 tex(sampler2DArray t, float layer, float least) {
     return textureLod(t, vec3(c / 256.0, layer), lod);
 }
 void main() {
+    vec2 f = gl_FragCoord.xy;
+    if (f.x < cl.x || f.y < cl.y || f.x > cl.z + 1.0 || f.y > cl.w + 1.0) discard;
+    filt = flat2d > 0.5 ? 0 : filtered;
     gl_FragDepth = iz > 0.0 ? clamp(log2(1.0 / iz) / 17.0 - bias, 0.0, 1.0) : gl_FragCoord.z;
+    if (flat2d > 0.5) {
+        // the HUD exactly as the game draws it, in the palette's colours: what it blends with
+        // is the indices under it (as the software HUD over the picture read back did)
+        ivec2 at = texel();
+        int s = k.y >= 0.0 ? int(k.y) : page(int(k.x), at.x, at.y);
+        if (k.z >= 0.0) {
+            int d = int(texelFetch(dst, ivec2(gl_FragCoord.xy), 0).r * 255.0 + 0.5);
+            s = page(int(k.z), d, s);
+            if (s == d) discard;
+        }
+        o = vec4(rgb(s), 1.0);
+        m = vec4(0.0);
+        return;
+    }
     if (k.z < 0.0) {
         vec3 c;
         if (k.y >= 0.0) c = rgb(int(k.y));
-        else if (filtered != 0) c = tex(colors, k.x, 0.0).rgb;
-        else c = rgb(page(int(k.x), int(floor(uv.x)), int(floor(uv.y))));
+        else if (filt != 0) c = tex(colors, k.x, 0.0).rgb;
+        else c = rgb(page(int(k.x), texel().x, texel().y));
         o = vec4(c, 1.0);
         m = vec4(0.0);
         return;
@@ -564,6 +609,9 @@ impl Colors {
 pub static LISTS: AtomicU32 = AtomicU32::new(0);
 pub static BATCHES: AtomicU32 = AtomicU32::new(0);
 pub static TRIS: AtomicU32 = AtomicU32::new(0);
+/// Time (µs) the game's thread spent drawing a view's 3D and reading pictures back (race log).
+pub static DRAW_US: AtomicU32 = AtomicU32::new(0);
+pub static READ_US: AtomicU32 = AtomicU32::new(0);
 
 /// A triangle as the order of drawing sees it: its corners and bounds (x0, y0, x1, y1) in
 /// pixels, whether it reads the picture (through a blend table) and how it meets the depth.
@@ -730,6 +778,8 @@ pub struct Renderer {
     barrier: bool,
     /// `levels`' grid, kept between lists
     grid: Vec<Vec<u32>>,
+    /// the palette the colours are drawn with (effects on)
+    palette: Option<Vec<u32>>,
 }
 
 impl Renderer {
@@ -742,7 +792,9 @@ impl Renderer {
             gl.bind_vertex_array(Some(vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
             let stride = size_of::<Vertex>() as i32;
-            for (i, n, at) in [(0, 2, 0), (1, 3, 8), (2, 3, 20), (3, 2, 32), (4, 4, 40), (5, 1, 56)] {
+            let attributes =
+                [(0, 2, 0), (1, 3, 8), (2, 3, 20), (3, 2, 32), (4, 4, 40), (5, 1, 56), (6, 4, 60), (7, 1, 76)];
+            for (i, n, at) in attributes {
                 gl.enable_vertex_attrib_array(i);
                 gl.vertex_attrib_pointer_f32(i, n, glow::FLOAT, false, stride, at);
             }
@@ -762,13 +814,15 @@ impl Renderer {
                 shift: SHIFT,
                 barrier: has_texture_barrier(),
                 grid: Vec::new(),
+                palette: None,
             }
         }
     }
 
     /// Draw `scene` into the target of w x h (made anew at another size) and read its clip
     /// rectangle back into `frame` (the frame buffer: rows `pitch` bytes apart, from its first).
-    /// `effects`: in colours too (anti-aliasing, filtering; `effects.rs`), shown over the frame.
+    /// `effects`: in colours too (anti-aliasing, filtering; `effects.rs`), shown over the frame
+    /// where it keeps the indices drawn.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
@@ -780,15 +834,142 @@ impl Renderer {
         pitch: u32,
         effects: bool,
     ) -> bool {
-        let [x0, y0, x1, y1] = scene.clip;
-        let (x0, y0) = (x0.max(0), y0.max(0));
-        let (x1, y1) = (x1.min(w as i32 - 1), y1.min(h as i32 - 1));
-        let (sw, sh) = (x1 - x0 + 1, y1 - y0 + 1);
-        if sw <= 0 || sh <= 0 || frame.len() < ((y1 as u32) * pitch + x1 as u32 + 1) as usize {
+        let Some(r) = self.draw_world(gl, scene, w, h, effects) else {
+            return false;
+        };
+        if frame.len() < (r[3] as u32 * pitch + r[2] as u32 + 1) as usize {
             return false;
         }
+        self.finish(gl, &[r], false);
+        self.read_back(gl, r, frame, pitch);
+        true
+    }
+
+    /// A view's 3D drawn into the target of w x h, not read back; its rectangle drawn (x0, y0,
+    /// x1, y1 inclusive), None when empty.
+    pub fn draw_world(
+        &mut self,
+        gl: &glow::Context,
+        scene: &Scene,
+        w: u32,
+        h: u32,
+        effects: bool,
+    ) -> Option<[i32; 4]> {
+        let began = std::time::Instant::now();
+        let [x0, y0, x1, y1] = scene.clip;
+        let r = [x0.max(0), y0.max(0), x1.min(w as i32 - 1), y1.min(h as i32 - 1)];
+        if r[2] < r[0] || r[3] < r[1] {
+            return None;
+        }
+        self.begin(gl, w, h, effects);
+        self.submit(gl, &scene.tris, r, true);
+        DRAW_US.fetch_add(began.elapsed().as_micros() as u32, Ordering::Relaxed);
+        Some(r)
+    }
+
+    /// Triangles drawn over what the target has, without depth, each in its own clip (the
+    /// HUD's: its vertices' `clip`), in their order.
+    pub fn draw_over(&mut self, gl: &glow::Context, tris: &[Tri], w: u32, h: u32, effects: bool) {
+        if tris.is_empty() {
+            return;
+        }
+        self.begin(gl, w, h, effects);
+        self.submit(gl, tris, [0, 0, w as i32 - 1, h as i32 - 1], false);
+    }
+
+    /// The picture done for the rectangles drawn: the colours resolved and handed to the
+    /// present (`window::set_layer`, gathered over the frame's views). `own`: the frame shows
+    /// the target's indices (and colours) in them, whatever the frame buffer has (nothing was
+    /// read back); else the colours where the frame keeps the indices drawn.
+    pub fn finish(&mut self, gl: &glow::Context, rects: &[[i32; 4]], own: bool) {
+        let Some(t) = self.target.as_ref() else {
+            return;
+        };
+        let mut layer = window::take_layer().filter(|l| l.size == t.size && l.own == own);
+        if let (Some(c), Some(p)) = (self.colors.as_ref(), self.palette.as_ref()) {
+            unsafe {
+                if let Some(r) = c.resolve {
+                    gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(c.fbo));
+                    gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(r));
+                    for &[x0, y0, x1, y1] in rects {
+                        let (bx1, by1) = (x1 + 1, y1 + 1);
+                        gl.blit_framebuffer(
+                            x0,
+                            y0,
+                            bx1,
+                            by1,
+                            x0,
+                            y0,
+                            bx1,
+                            by1,
+                            glow::COLOR_BUFFER_BIT,
+                            glow::NEAREST,
+                        );
+                    }
+                    gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+                }
+            }
+            let l = layer.get_or_insert_with(|| Layer {
+                before: t.tex,
+                rgb: Some(c.rgb),
+                size: t.size,
+                rects: Vec::new(),
+                palette: p.clone(),
+                own,
+            });
+            l.rects.extend_from_slice(rects);
+        } else if own {
+            let l = layer.get_or_insert_with(|| Layer {
+                before: t.tex,
+                rgb: None,
+                size: t.size,
+                rects: Vec::new(),
+                palette: Vec::new(),
+                own,
+            });
+            l.rects.extend_from_slice(rects);
+        }
+        window::set_layer(layer);
+    }
+
+    /// The target's rectangle `r` into the frame buffer, row for row as it has them.
+    pub fn read_back(&self, gl: &glow::Context, r: [i32; 4], frame: &mut [u8], pitch: u32) {
+        let [x0, y0, x1, y1] = r;
+        let (sw, sh) = (x1 - x0 + 1, y1 - y0 + 1);
+        if self.target.is_none()
+            || sw <= 0
+            || sh <= 0
+            || frame.len() < (y1 as u32 * pitch + x1 as u32 + 1) as usize
+        {
+            return;
+        }
+        let t = self.target.as_ref().unwrap();
+        let read = std::time::Instant::now();
+        unsafe {
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(t.fbo));
+            gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
+            gl.pixel_store_i32(glow::PACK_ROW_LENGTH, pitch as i32);
+            let at = (y0 as u32 * pitch + x0 as u32) as usize;
+            gl.read_pixels(
+                x0,
+                y0,
+                sw,
+                sh,
+                glow::RED,
+                glow::UNSIGNED_BYTE,
+                glow::PixelPackData::Slice(Some(&mut frame[at..])),
+            );
+            gl.pixel_store_i32(glow::PACK_ROW_LENGTH, 0);
+            gl.pixel_store_i32(glow::PACK_ALIGNMENT, 4);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+        }
+        READ_US.fetch_add(read.elapsed().as_micros() as u32, Ordering::Relaxed);
+    }
+
+    /// The target (and the colours, with effects) ready at w x h, the palette set.
+    fn begin(&mut self, gl: &glow::Context, w: u32, h: u32, effects: bool) {
         // the colours need the palette
-        let palette = effects
+        self.palette = effects
             .then(win32::platform::ddraw::primary_palette)
             .flatten()
             .map(|mut p| {
@@ -842,35 +1023,44 @@ impl Renderer {
                 });
             }
             let samples = super::effects::msaa().min(self.max_samples);
-            if palette.is_none()
+            if self.palette.is_none()
                 || self.colors.as_ref().is_some_and(|c| c.size != (w, h) || c.samples != samples)
             {
                 if let Some(c) = self.colors.take() {
                     c.delete(gl);
                 }
             }
-            let filter = super::effects::filter();
-            if let Some(p) = &palette {
+            if let Some(p) = &self.palette {
                 if self.colors.is_none() {
                     self.colors = Some(Colors::new(gl, (w, h), samples));
                 }
                 self.pages.set_palette(p);
                 win32::platform::gl::upload(gl, self.pal, p, 256, 1);
             }
-            let colored = self.colors.is_some();
-            if colored {
+            if self.colors.is_some() {
                 let b = self.blends.get_or_insert_with(|| Blends::new(gl));
                 b.set_palette(self.pages.palette_stamp);
             }
+        }
+    }
+
+    /// `tris` drawn into the target (and the colours) in the scissor rectangle `r`. `world`: a
+    /// view's 3D, with the depth (anew for it); else over what is there, without.
+    fn submit(&mut self, gl: &glow::Context, tris: &[Tri], r: [i32; 4], world: bool) {
+        let [x0, y0, x1, y1] = r;
+        let (sw, sh) = (x1 - x0 + 1, y1 - y0 + 1);
+        let filter = super::effects::filter();
+        let colored = self.colors.is_some();
+        unsafe {
             let t = self.target.as_ref().unwrap();
             // the corners with their pages' layers
             self.pages.next_list();
             self.verts.clear();
-            let step = SAME_DEPTH.log2() / 17.0 / scene.tris.len().max(1) as f32;
-            let boxes: Vec<Drawn> = scene.tris.iter().map(Drawn::of).collect();
+            let boxes: Vec<Drawn> = tris.iter().map(Drawn::of).collect();
             let levels = levels(&boxes, &mut self.grid);
+            let step = SAME_DEPTH.log2() / 17.0 / tris.len().max(1) as f32;
             for &n in &levels.order {
-                let tri = &scene.tris[n];
+                let tri = &tris[n];
                 let page = if tri.page != 0 {
                     // through a blend table the colours are baked from the indices (`blend.rs`)
                     self.pages.layer(gl, tri.page, colored && tri.table == 0) as f32
@@ -910,21 +1100,25 @@ impl Renderer {
                 self.blends.as_mut().unwrap().set_filter(gl, filter);
             }
             let colors = self.colors.as_ref();
+            let (w, h) = t.size;
             gl.viewport(0, 0, w as i32, h as i32);
             gl.enable(glow::SCISSOR_TEST);
             gl.scissor(x0, y0, sw, sh);
             gl.disable(glow::BLEND);
             gl.disable(glow::CULL_FACE);
             gl.color_mask(true, true, true, true);
-            // the depth anew for each list (the picture is kept, see above)
-            gl.depth_mask(true);
-            gl.clear_depth_f32(1.0);
-            if let Some(c) = colors {
-                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(c.fbo));
+            // the depth anew for each view (the picture is kept, see above)
+            if world {
+                gl.depth_mask(true);
+                gl.clear_depth_f32(1.0);
+                if let Some(c) = colors {
+                    gl.bind_framebuffer(glow::FRAMEBUFFER, Some(c.fbo));
+                    gl.clear(glow::DEPTH_BUFFER_BIT);
+                }
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(t.fbo));
                 gl.clear(glow::DEPTH_BUFFER_BIT);
             }
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(t.fbo));
-            gl.clear(glow::DEPTH_BUFFER_BIT);
             gl.depth_func(glow::LEQUAL);
             gl.bind_vertex_array(Some(self.vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vbo));
@@ -1020,61 +1214,16 @@ impl Renderer {
                     gl.draw_arrays(glow::TRIANGLES, first, count);
                 }
             }
-            LISTS.fetch_add(1, Ordering::Relaxed);
-            TRIS.fetch_add(scene.tris.len() as u32, Ordering::Relaxed);
+            if world {
+                LISTS.fetch_add(1, Ordering::Relaxed);
+                TRIS.fetch_add(tris.len() as u32, Ordering::Relaxed);
+            }
             gl.disable(glow::DEPTH_TEST);
             gl.depth_mask(true);
-            // the colours resolved, and shown where the frame keeps these indices
-            if let (Some(c), Some(p)) = (colors, palette) {
-                if let Some(r) = c.resolve {
-                    gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(c.fbo));
-                    gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(r));
-                    let (bx1, by1) = (x1 + 1, y1 + 1);
-                    gl.blit_framebuffer(
-                        x0,
-                        y0,
-                        bx1,
-                        by1,
-                        x0,
-                        y0,
-                        bx1,
-                        by1,
-                        glow::COLOR_BUFFER_BIT,
-                        glow::NEAREST,
-                    );
-                    gl.bind_framebuffer(glow::FRAMEBUFFER, Some(t.fbo));
-                }
-                // the views of one frame (two players: two lists) gather
-                let mut rects = window::take_layer().map(|l| l.rects).unwrap_or_default();
-                rects.push([x0, y0, x1, y1]);
-                window::set_layer(Some(Layer {
-                    before: t.tex,
-                    rgb: c.rgb,
-                    size: (w, h),
-                    rects,
-                    palette: p,
-                }));
-            }
-            // the picture into the frame buffer, row for row as it has them
-            gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
-            gl.pixel_store_i32(glow::PACK_ROW_LENGTH, pitch as i32);
-            let at = (y0 as u32 * pitch + x0 as u32) as usize;
-            gl.read_pixels(
-                x0,
-                y0,
-                sw,
-                sh,
-                glow::RED,
-                glow::UNSIGNED_BYTE,
-                glow::PixelPackData::Slice(Some(&mut frame[at..])),
-            );
-            gl.pixel_store_i32(glow::PACK_ROW_LENGTH, 0);
-            gl.pixel_store_i32(glow::PACK_ALIGNMENT, 4);
             gl.disable(glow::SCISSOR_TEST);
             gl.bind_vertex_array(None);
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
         }
-        true
     }
 }
 
