@@ -9,6 +9,7 @@ use super::blend::Blends;
 use super::scene::{Depth, Scene, Vertex};
 use glow::HasContext;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 use win32::platform::gl::{Layer, compile, has_texture_barrier, texture_barrier, uniform};
 use win32::platform::{mem, window};
 
@@ -559,6 +560,156 @@ impl Colors {
     }
 }
 
+/// Lists, draws (batches) and triangles drawn since the race log's last line (`frames.rs`).
+pub static LISTS: AtomicU32 = AtomicU32::new(0);
+pub static BATCHES: AtomicU32 = AtomicU32::new(0);
+pub static TRIS: AtomicU32 = AtomicU32::new(0);
+
+/// A triangle as the order of drawing sees it: its corners and bounds (x0, y0, x1, y1) in
+/// pixels, whether it reads the picture (through a blend table) and how it meets the depth.
+#[derive(Clone, Copy)]
+struct Drawn {
+    corners: [[f32; 2]; 3],
+    bounds: [f32; 4],
+    blends: bool,
+    depth: Depth,
+}
+
+impl Drawn {
+    fn of(t: &super::scene::Tri) -> Drawn {
+        Drawn::new(t.v.map(|v| [v.x, v.y]), t.table != 0, t.depth())
+    }
+
+    fn new(corners: [[f32; 2]; 3], blends: bool, depth: Depth) -> Drawn {
+        let (xs, ys) = (corners.map(|c| c[0]), corners.map(|c| c[1]));
+        Drawn {
+            corners,
+            bounds: [
+                xs.into_iter().fold(f32::MAX, f32::min),
+                ys.into_iter().fold(f32::MAX, f32::min),
+                xs.into_iter().fold(f32::MIN, f32::max),
+                ys.into_iter().fold(f32::MIN, f32::max),
+            ],
+            blends,
+            depth,
+        }
+    }
+
+    /// Whether the two may cover a pixel both: their insides meet (no edge of either parts
+    /// them). Triangles that only share an edge (a sprite's two, a face's) cover none both:
+    /// GL draws a pixel on a shared edge once.
+    fn meets(&self, o: &Drawn) -> bool {
+        let (a, b) = (self.bounds, o.bounds);
+        if a[0] > b[2] || b[0] > a[2] || a[1] > b[3] || b[1] > a[3] {
+            return false;
+        }
+        for (p, q) in [(self, o), (o, self)] {
+            for k in 0..3 {
+                let (c0, c1) = (p.corners[k], p.corners[(k + 1) % 3]);
+                let n = [c0[1] - c1[1], c1[0] - c0[0]];
+                let at = |c: [f32; 2]| n[0] * c[0] + n[1] * c[1];
+                let span = |t: &Drawn| {
+                    t.corners
+                        .iter()
+                        .fold((f32::MAX, f32::MIN), |(lo, hi), &c| (lo.min(at(c)), hi.max(at(c))))
+                };
+                let ((plo, phi), (qlo, qhi)) = (span(p), span(q));
+                let eps = 1e-3 * (n[0].abs() + n[1].abs());
+                if phi <= qlo + eps || qhi <= plo + eps {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
+/// A level of drawing: the bounds its blending triangles read (empty: none), its groups (the
+/// triangles' count, in `Levels::order`, and how they meet the depth), one draw each.
+struct Level {
+    reads: [f32; 4],
+    groups: Vec<(usize, Depth)>,
+}
+
+/// The triangles in the order drawn (`order`: their numbers in the list), level by level.
+struct Levels {
+    order: Vec<usize>,
+    levels: Vec<Level>,
+}
+
+/// The grid's cells, in pixels: a triangle is compared with those whose bounds touch its cells.
+const CELL: f32 = 32.0;
+
+/// The list's triangles put into levels, so that one draw draws many: a blending triangle
+/// reads the picture as it was at its draw's start (a draw's own writes are not readable in
+/// it) and the depth state is one a draw. Each triangle comes after every earlier one it
+/// meets (`Drawn::meets`): at the same level when it does not blend and meets the depth the
+/// same way (one draw: GL keeps the order of its triangles), else at a level after theirs.
+/// Triangles of one level that do not meet are drawn in any order. Before, a draw ended at
+/// each blending triangle whose bounds touched an earlier one's and at each change of the
+/// depth state: 70..240 draws a list in the races measured.
+/// `grid`: per cell the triangles touching it (kept to save the allocations).
+fn levels(tris: &[Drawn], grid: &mut Vec<Vec<u32>>) -> Levels {
+    let reach = tris.iter().fold(0f32, |m, t| m.max(t.bounds[2]).max(t.bounds[3]));
+    let side = ((reach.min(8192.0) + 1.0) / CELL).ceil().max(1.0) as usize;
+    let cells = |b: [f32; 4]| {
+        let c = |v: f32| (((v / CELL).floor()).max(0.0) as usize).min(side - 1);
+        (c(b[0])..=c(b[2]), c(b[1])..=c(b[3]))
+    };
+    grid.iter_mut().for_each(Vec::clear);
+    grid.resize_with(side * side, Vec::new);
+    let mut level: Vec<(i32, Depth)> = Vec::with_capacity(tris.len());
+    // the triangle last compared with each (once each, though in several cells)
+    let mut seen = vec![u32::MAX; tris.len()];
+    for (n, t) in tris.iter().enumerate() {
+        let (xs, ys) = cells(t.bounds);
+        let mut l = 0;
+        for y in ys.clone() {
+            for x in xs.clone() {
+                for &k in &grid[y * side + x] {
+                    let k = k as usize;
+                    if seen[k] != n as u32 && {
+                        seen[k] = n as u32;
+                        tris[k].meets(t)
+                    } {
+                        let (lk, dk) = level[k];
+                        l = l.max(lk + (t.blends || dk != t.depth) as i32);
+                    }
+                }
+            }
+        }
+        for y in ys {
+            for x in xs.clone() {
+                grid[y * side + x].push(n as u32);
+            }
+        }
+        level.push((l, t.depth));
+    }
+    let mut order: Vec<usize> = (0..tris.len()).collect();
+    order.sort_by_key(|&n| (level[n].0, level[n].1 as u8));
+    const NONE: [f32; 4] = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    let mut levels: Vec<Level> = Vec::new();
+    let mut last = None;
+    for &n in &order {
+        let (l, d) = level[n];
+        let t = &tris[n];
+        if last.is_none_or(|(ll, _)| ll != l) {
+            levels.push(Level { reads: NONE, groups: Vec::new() });
+        }
+        let lv = levels.last_mut().unwrap();
+        if last != Some((l, d)) {
+            lv.groups.push((0, d));
+        }
+        lv.groups.last_mut().unwrap().0 += 1;
+        if t.blends {
+            let (r, b) = (&mut lv.reads, t.bounds);
+            *r = [r[0].min(b[0]), r[1].min(b[1]), r[2].max(b[2]), r[3].max(b[3])];
+        }
+        last = Some((l, d));
+    }
+    Levels { order, levels }
+}
+
 pub struct Renderer {
     prog: glow::Program,
     color_prog: glow::Program,
@@ -577,6 +728,8 @@ pub struct Renderer {
     shift: (f32, f32),
     /// blending primitives read the picture itself after a texture barrier, not a copy of it
     barrier: bool,
+    /// `levels`' grid, kept between lists
+    grid: Vec<Vec<u32>>,
 }
 
 impl Renderer {
@@ -608,6 +761,7 @@ impl Renderer {
                 verts: Vec::new(),
                 shift: SHIFT,
                 barrier: has_texture_barrier(),
+                grid: Vec::new(),
             }
         }
     }
@@ -713,7 +867,10 @@ impl Renderer {
             self.pages.next_list();
             self.verts.clear();
             let step = SAME_DEPTH.log2() / 17.0 / scene.tris.len().max(1) as f32;
-            for (n, tri) in scene.tris.iter().enumerate() {
+            let boxes: Vec<Drawn> = scene.tris.iter().map(Drawn::of).collect();
+            let levels = levels(&boxes, &mut self.grid);
+            for &n in &levels.order {
+                let tri = &scene.tris[n];
                 let page = if tri.page != 0 {
                     // through a blend table the colours are baked from the indices (`blend.rs`)
                     self.pages.layer(gl, tri.page, colored && tri.table == 0) as f32
@@ -811,40 +968,18 @@ impl Renderer {
                 gl.uniform_1_i32(uniform(gl, prog, "filtered").as_ref(), (filter > 0) as i32);
             }
             gl.use_program(Some(self.prog));
-            // batches in one draw each: a blending triangle reads the picture as it was at its
-            // batch's start (after a texture barrier, else a copy of it), so it starts a new
-            // batch where it overlaps one before it in the batch (GL keeps the order of a
-            // draw's triangles, but a draw's own writes are not readable in it)
+            // level by level (`levels`): before a level with blending triangles the picture
+            // is made readable (a texture barrier, else a copy of what they read), then each
+            // of its groups is one draw
             let barrier = self.barrier;
-            let bbox = |t: &super::scene::Tri| {
-                let (xs, ys) = (t.v.map(|v| v.x), t.v.map(|v| v.y));
-                [
-                    xs.into_iter().fold(f32::MAX, f32::min),
-                    ys.into_iter().fold(f32::MAX, f32::min),
-                    xs.into_iter().fold(f32::MIN, f32::max),
-                    ys.into_iter().fold(f32::MIN, f32::max),
-                ]
-            };
-            let overlap = |a: &[f32; 4], b: &[f32; 4]| {
-                a[0] <= b[2] + 1.0 && b[0] <= a[2] + 1.0 && a[1] <= b[3] + 1.0 && b[1] <= a[3] + 1.0
-            };
             let (prog, color_prog) = (self.prog, self.color_prog);
-            // `reads`: the union of the batch's blending triangles' bounds (empty: none)
-            // `depth`: how the batch's triangles meet the depth
-            let flush = |from: usize, to: usize, reads: [f32; 4], depth: Depth| {
-                if to <= from {
-                    return;
-                }
-                if depth == Depth::None {
-                    gl.disable(glow::DEPTH_TEST);
-                } else {
-                    gl.enable(glow::DEPTH_TEST);
-                    gl.depth_mask(depth == Depth::Write);
-                }
-                let rx0 = (reads[0].floor() as i32 - 1).max(x0);
-                let ry0 = (reads[1].floor() as i32 - 1).max(y0);
-                let rx1 = (reads[2].ceil() as i32 + 1).min(x0 + sw);
-                let ry1 = (reads[3].ceil() as i32 + 1).min(y0 + sh);
+            let mut at = 0;
+            for level in &levels.levels {
+                let [rx0, ry0, rx1, ry1] = level.reads;
+                let rx0 = (rx0.floor() as i32 - 1).max(x0);
+                let ry0 = (ry0.floor() as i32 - 1).max(y0);
+                let rx1 = (rx1.ceil() as i32 + 1).min(x0 + sw);
+                let ry1 = (ry1.ceil() as i32 + 1).min(y0 + sh);
                 if rx1 > rx0 && ry1 > ry0 && barrier {
                     texture_barrier();
                 } else if rx1 > rx0 && ry1 > ry0 {
@@ -861,47 +996,32 @@ impl Renderer {
                     );
                     gl.active_texture(glow::TEXTURE0);
                 }
-                let (first, count) = (3 * from as i32, 3 * (to - from) as i32);
-                // the colours first: they read the indices as they were at the batch's start
-                if let Some(c) = colors {
-                    gl.bind_framebuffer(glow::FRAMEBUFFER, Some(c.fbo));
-                    gl.use_program(Some(color_prog));
-                    gl.enable(glow::BLEND);
-                    gl.blend_func(glow::ONE, glow::SRC1_COLOR);
-                    gl.draw_arrays(glow::TRIANGLES, first, count);
-                    gl.disable(glow::BLEND);
-                    gl.use_program(Some(prog));
-                    gl.bind_framebuffer(glow::FRAMEBUFFER, Some(t.fbo));
-                }
-                gl.draw_arrays(glow::TRIANGLES, first, count);
-            };
-            const NONE: [f32; 4] = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
-            let union = |a: [f32; 4], b: [f32; 4]| {
-                [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
-            };
-            let mut boxes: Vec<[f32; 4]> = Vec::new();
-            let (mut start, mut reads) = (0, NONE);
-            let mut depth = scene.tris.first().map_or(Depth::None, |t| t.depth());
-            for (k, tri) in scene.tris.iter().enumerate() {
-                let b = bbox(tri);
-                // a batch is drawn with the depth test or without
-                if tri.depth() != depth {
-                    flush(start, k, reads, depth);
-                    (start, reads) = (k, NONE);
-                    boxes.clear();
-                    depth = tri.depth();
-                }
-                if tri.table != 0 {
-                    if boxes.iter().any(|o| overlap(o, &b)) {
-                        flush(start, k, reads, depth);
-                        (start, reads) = (k, NONE);
-                        boxes.clear();
+                for &(count, depth) in &level.groups {
+                    BATCHES.fetch_add(1, Ordering::Relaxed);
+                    if depth == Depth::None {
+                        gl.disable(glow::DEPTH_TEST);
+                    } else {
+                        gl.enable(glow::DEPTH_TEST);
+                        gl.depth_mask(depth == Depth::Write);
                     }
-                    reads = union(reads, b);
+                    let (first, count) = (3 * at as i32, 3 * count as i32);
+                    at += count as usize / 3;
+                    // the colours first: they read the indices as they were at the level's start
+                    if let Some(c) = colors {
+                        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(c.fbo));
+                        gl.use_program(Some(color_prog));
+                        gl.enable(glow::BLEND);
+                        gl.blend_func(glow::ONE, glow::SRC1_COLOR);
+                        gl.draw_arrays(glow::TRIANGLES, first, count);
+                        gl.disable(glow::BLEND);
+                        gl.use_program(Some(prog));
+                        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(t.fbo));
+                    }
+                    gl.draw_arrays(glow::TRIANGLES, first, count);
                 }
-                boxes.push(b);
             }
-            flush(start, scene.tris.len(), reads, depth);
+            LISTS.fetch_add(1, Ordering::Relaxed);
+            TRIS.fetch_add(scene.tris.len() as u32, Ordering::Relaxed);
             gl.disable(glow::DEPTH_TEST);
             gl.depth_mask(true);
             // the colours resolved, and shown where the frame keeps these indices
@@ -955,5 +1075,66 @@ impl Renderer {
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every pair that may share a pixel keeps its order; a blending triangle, or one of
+    /// another depth state, is a level after the earlier one.
+    #[test]
+    fn levels_keep_the_order_where_it_counts() {
+        let mut seed = 12345u32;
+        let mut next = |n: u32| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) % n
+        };
+        let tris: Vec<Drawn> = (0..600)
+            .map(|_| {
+                let (x, y) = (next(1300) as f32 - 20.0, next(800) as f32 - 20.0);
+                let mut c = || [x + next(120) as f32, y + next(90) as f32];
+                let corners = [c(), c(), c()];
+                let depth = [Depth::None, Depth::Test, Depth::Write][next(3) as usize];
+                Drawn::new(corners, next(4) == 0, depth)
+            })
+            .collect();
+        let mut grid = Vec::new();
+        let l = levels(&tris, &mut grid);
+        // each triangle's place in the order and its level
+        let mut place = vec![(0, 0); tris.len()];
+        let mut at = 0;
+        for (k, level) in l.levels.iter().enumerate() {
+            for &(count, depth) in &level.groups {
+                for &n in &l.order[at..at + count] {
+                    assert!(tris[n].depth == depth);
+                    place[n] = (at, k);
+                    at += 1;
+                }
+            }
+        }
+        assert_eq!(at, tris.len());
+        assert!(l.levels.len() < tris.len() / 2);
+        // a sprite's two triangles (one edge shared) do not meet, one over it does
+        let d = |c: [[f32; 2]; 3]| Drawn::new(c, true, Depth::None);
+        let (a, b) = (d([[0., 0.], [8., 0.], [8., 8.]]), d([[0., 0.], [8., 8.], [0., 8.]]));
+        assert!(!a.meets(&b) && !b.meets(&a));
+        assert!(a.meets(&d([[1., 1.], [9., 1.], [5., 9.]])));
+        for t in 0..tris.len() {
+            for u in 0..t {
+                if tris[u].meets(&tris[t]) {
+                    assert!(place[u].0 < place[t].0, "{u} before {t}");
+                    if tris[t].blends || tris[t].depth != tris[u].depth {
+                        assert!(place[u].1 < place[t].1, "{u} a level before {t}");
+                    }
+                    if tris[t].blends {
+                        let r = l.levels[place[t].1].reads;
+                        let b = tris[t].bounds;
+                        assert!(r[0] <= b[0] && r[1] <= b[1] && r[2] >= b[2] && r[3] >= b[3]);
+                    }
+                }
+            }
+        }
     }
 }

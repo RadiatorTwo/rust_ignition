@@ -273,6 +273,14 @@ pub fn race_draw(c: &mut Cpu) {
             d as f64 / 360.0,
             x as f64 / d.max(1) as f64
         );
+        use crate::gpu::{BATCHES, LISTS, TRIS};
+        let l = LISTS.swap(0, Ordering::Relaxed).max(1) as f64;
+        let (b, t) = (BATCHES.swap(0, Ordering::Relaxed), TRIS.swap(0, Ordering::Relaxed));
+        eprintln!(
+            "race frame {frame}: {:.1} batches, {:.0} triangles a list",
+            b as f64 / l,
+            t as f64 / l
+        );
     }
     let alpha = LOGIC.alpha(PACER.next_shown());
     crate::pictures::draw(alpha, || call_original(c, RACE_DRAW.at()));

@@ -24,6 +24,7 @@ mod blend;
 mod check;
 pub mod effects;
 mod render;
+pub use render::{BATCHES, LISTS, TRIS};
 mod scene;
 
 use recomp::rt::{Cpu, EAX, ESP, call_original};

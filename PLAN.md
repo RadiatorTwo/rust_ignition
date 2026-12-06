@@ -116,11 +116,16 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
    where the driver has no barrier): a race 8.5..8.8 -> 12.1 pictures a logic frame (+40%),
    `RUSTIGNITION_GPU_CHECK` unchanged (2.0%). Still 46% of the game thread in glReadPixels
    (437 fps). Next, in this order (agreed with the user: batches first, then decide):
-   a. Fewer batches: triangles whose bounds overlap nothing earlier in a batch need no
-      barrier between them; give each triangle a level (after every earlier overlapping one,
-      one more if it blends) and draw level by level, one draw each, instead of 130..200
-      draws with a barrier each (each barrier idles the GPU: guessed to be most of the wait,
-      count the batches and measure first). Depth state changes split batches too.
+   a. Done 2026-12-06: fewer batches (`render.rs` `levels`). Each triangle comes after every
+      earlier one it meets (insides overlap, `Drawn::meets`; a shared edge does not count:
+      GL draws its pixels once): in the same draw if it does not blend and has the same depth
+      state, else a level later. One barrier a level, one draw per level and depth state.
+      Offline on dumped lists: bounds alone (sprites' two triangles always overlap) 80 draws,
+      exact overlap 38, before 136. Replay `boost.txt` (the user's settings, MSAA 8, filter
+      16): 65..420 -> 16..58 draws a list, 2.2..4.4 -> 4.0..5.5 pictures a logic frame (most
+      where there is smoke). `RUSTIGNITION_GPU_CHECK` unchanged (old and new 20.4%; the 2%
+      above likely before the perspective-correct drawing, e25ce0d). The race log prints batches and
+      triangles a list.
    b. Then no read back at all, or a smaller one: either the HUD on the GPU (everything the
       software writes after the 3D: pictures and text 0x456d20, the gauges' lists, corners
       0x436990, the markers over the cars, the end board; some blend with what is under them),
