@@ -63,7 +63,7 @@ pub fn options() -> [Row; 2] {
             |on| WIDE.set(on),
         ),
         Row::choice(
-            "Resolution",
+            "Race resolution",
             "A race's rows (in 800x600; 600 as the original), from the next race on",
             || {
                 let names = ROW_CHOICES

@@ -28,8 +28,13 @@ boundaries (`data/functions.json`) and our notes by address (`data/symbols.txt`)
   freely, with a test for the lifter (`crates/recomp/tests/`). recomp_kit's docs/GUIDE.md is
   the way through a new port, docs/LESSONS.md the known traps. A fix that other games need
   too: also into recomp_kit (ask the user).
-- `src/main.rs`: `Identity` (names, paths, registry key, CD) and `impl Game` (functions,
-  self-modifying code, hooks, extensions).
+- `src/lib.rs`: `Identity` (names, paths, registry key, CD) and `impl Game` (functions,
+  self-modifying code, hooks, extensions), as `GAME` for the program (`src/main.rs`) and the
+  launcher.
+- `launcher/`: the launcher (recomp_kit's `crates/launcher`, egui), a workspace of its own:
+  `cargo build --release --manifest-path launcher/Cargo.toml`, its exe next to the game's. Its
+  look is ours (`launcher/src/look.rs`): only drawn shapes and the OFL font in
+  `launcher/assets`, never a picture, font or logo of the game.
 - `src/hooks.rs`: game functions replaced by Rust (`call_original` runs the game's own).
 - `data/symbols.txt`: what we know about the game's functions and data, by address.
 - Switches (prefix `RUSTIGNITION_`): `TRACE_API=1` every import call, `TRACE_MSG=1` window
@@ -66,7 +71,8 @@ boundaries (`data/functions.json`) and our notes by address (`data/symbols.txt`)
 - Code outside executable sections (`Game::code_in_data`): a decoder at 0x499abc..0x499b95
   in .data (jump table behind it), and the whole section `code` (0x64e000..0x64f597,
   flagged as writable data) with the renderer's routines.
-- CD music through `mciSendStringA` ("open cdaudio", MSF positions on the whole disc).
+- CD music through `mciSendStringA` ("open cdaudio", MSF positions on the whole disc), played
+  from `game_files/Music` (Ogg Vorbis, taken once from the .cue in `game_files/cd`).
 - Sound effects: the game mixes itself (0x467510) and writes the DirectSound primary buffer
   (SetCooperativeLevel 4, DSSCL_WRITEPRIMARY); dsound.rs gives such a primary buffer data.
 - Races crashed with perspective correction on (the original's fault, its README says so):

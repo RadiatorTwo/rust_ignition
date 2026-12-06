@@ -1,0 +1,21 @@
+[package]
+name = "rust_ignition-launcher"
+description = "Launcher for Ignition in Rust: installation, settings, backups"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+# its own workspace: egui's dependencies never mix with the game's
+[workspace]
+
+[[bin]]
+name = "rust_ignition-launcher"
+path = "src/main.rs"
+
+[dependencies]
+rust_ignition = { path = ".." }
+# the framework's launcher, copied from recomp_kit (its look is this crate's: look.rs)
+launcher = { path = "../crates/launcher" }
+
+[profile.release]
+strip = true

@@ -20,17 +20,25 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
 ## 3. Playing
 
 - [x] the first level starts and plays
-- [x] sound, music (CD tracks from the image); videos: none seen yet
+- [x] sound, music (the CD's audio tracks taken once from the .cue as Ogg Vorbis into
+  `game_files/Music`, recomp_kit a0e78b5); videos: none seen yet
 - [ ] saving and loading
 - [ ] the whole game played through
 
 ## 4. Port
 
-- [ ] setup from the CD or a CD image (`required`, `video_marker`)
+- [x] setup from the CD or a CD image (`required`: the five folders, GHOSTS and the data files
+  in the CD's root the EXE opens: SYS.COL, MenuBkg.dat, small.lft, the *.PIC; without them the
+  game ended at once with ExitProcess(1))
 - [x] widescreen (Hor+), resolution up to 2160 rows (settings menu), HUD scaled
 - [x] gamepad
 - [x] GPU renderer for the race's 3D, switchable (F10, page Renderer)
 - [x] Effects of the GPU renderer: anti-aliasing (MSAA) and texture filtering (F10, page Effects)
+- [x] launcher (`launcher/`, recomp_kit 8407eb6/221e0f2, GUIDE 8g): installs from a CD image,
+  the F10 pages outside the game, backs up `ign_win.btz` and the port's files, Play. Its look
+  (`launcher/src/look.rs`) after the game's menus, all drawn by itself (red pills with a white
+  and black rim, yellow outlined capitals, a toy track with kerbs, a chequered flag), no picture
+  or logo of the game; font Lilita One (OFL, `launcher/assets`)
 - [ ] release (tag `v*`)
 
 ## Next (suggested order)
