@@ -181,7 +181,23 @@ fn size() -> (u32, u32) {
     (w.clamp(rows * 4 / 3 & !7, MAX_WIDTH), rows)
 }
 
+/// The game's settings read from ign_win.btz (cdecl, no arguments).
+pub const LOAD_SETTINGS: Us = Us(0x419260);
+/// The game's resolution: 0 320x200, 1 640x480, 2 800x600 (byte 0x10b of ign_win.btz, 0 in a
+/// fresh one; numpad + and - change it in a race).
+const RESOLUTION: Us = Us(0x552fc0);
+/// Always 800x600: only that one gets the port's rows and columns, the others were a blurry
+/// picture stretched over the window, whatever the port's settings said.
+const RESOLUTION_800: u32 = 2;
+
+pub fn load_settings(c: &mut Cpu) {
+    call_original(c, LOAD_SETTINGS.at());
+    mem().wr32(RESOLUTION.at(), RESOLUTION_800);
+}
+
 pub fn race_screen(c: &mut Cpu) {
+    // numpad + and - change the resolution right before the race's screen setup
+    mem().wr32(RESOLUTION.at(), RESOLUTION_800);
     let (w, h) = size();
     // in the log: a race that once did not get its size (seen in split screen, not again)
     let (ww, wh) = win32::platform::window::window_size();

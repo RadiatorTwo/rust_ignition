@@ -15,6 +15,7 @@
 0x563db0 frame_buffer  static 0x77240 bytes (800x610); also addressed one early ([i + 0x563daf]); moved by the port (screen.rs)
 0x412230 frame_tick  per pass of the message loop: the clock read into [0x49373c], then the game's frame 0x4172b0
 0x4172b0 game_frame  menus and race: in a race the time step, the logic (once a tick has passed), present, drawing
+0x419260 load_settings  the settings from ign_win.btz (read to 0x6393a0) into the game's variables
 0x43e6c0 present  the frame buffer copied to the back buffer (0x446410) and flipped
 0x436990 race_draw  the race drawn into the frame buffer: 3D, then the HUD (argument: the time step as a double)
 0x456c90 flip  through [0x50eb88] (0x45c4b0): IDirectDrawSurface::Flip
@@ -40,7 +41,7 @@
 0x44f070 renderer_init  assembly: eax width (at most 1400), ebx height (at most 600): row table 0x49ca44, pitch [0x49ca3c]
 0x456be0 set_mode  the display mode [0x4ba6e0] x [0x4ba6e4] x [0x4ba6e8] (through [0x50eb70])
 0x456cc0 screen  cdecl (buffer, width, pitch, height, bits): the frame buffer's screen for the present
-0x552fc0 resolution  0 320x200, 1 640x480, 2 800x600
+0x552fc0 resolution  0 320x200, 1 640x480, 2 800x600 (from ign_win.btz byte 0x10b by 0x419260; numpad +/- in a race, 0x420eb0; the port keeps it at 2)
 0x553000 screen_width  the race's screen width in pixels
 0x563c10 screen_height  the race's screen height in pixels
 0x4ba6e0 mode_width  display mode width (then height, bits at +4, +8)

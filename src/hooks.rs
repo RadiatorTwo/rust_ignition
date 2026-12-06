@@ -16,6 +16,7 @@ use recomp::ver::Us;
 /// Every hook: (address in the version that runs, function).
 pub fn all() -> Vec<(u32, Hook)> {
     let table: &[(Us, Hook)] = &[
+        (crate::screen::LOAD_SETTINGS, crate::screen::load_settings),
         (crate::screen::RACE_SCREEN, crate::screen::race_screen),
         (crate::screen::SET_MODE, crate::screen::set_mode),
         (crate::screen::SCREEN, crate::screen::screen),
