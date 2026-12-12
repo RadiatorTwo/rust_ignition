@@ -37,13 +37,14 @@ boundaries (`data/functions.json`) and our notes by address (`data/symbols.txt`)
   `launcher/assets`, never a picture, font or logo of the game.
 - `src/hooks.rs`: game functions replaced by Rust (`call_original` runs the game's own).
 - `data/symbols.txt`: what we know about the game's functions and data, by address.
-- Switches (prefix `RUSTIGNITION_`): `TRACE_API=1` every import call, `TRACE_MSG=1` window
-  messages, `WATCH=1` where the game is every 2 s, `SHOT=file.png` screenshots,
-  `INPUT="5000:click@320,240 8000:Enter"` scripted input, `RECORD=file.txt` records input
-  (in logic frames, with a savestate `file.txt.1.state` at the race's start; `INPUT=@file.txt`
-  plays it back exactly),
-  `NO_VIDEO=1`, `WINDOW=1280x960`, `COUNT=file` calls per function, `BACKGROUND=1` (test runs:
-  no start window, the game's window on another monitor and without taking the focus).
+- Switches are command-line options after the EXE's path (`--name=value`, `--name` alone is
+  1; no environment variable is read, `recomp::config::env`): `--trace-api` every import call,
+  `--trace-msg` window messages, `--watch` where the game is every 2 s, `--shot=file.png`
+  screenshots, `--input="5000:click@320,240 8000:Enter"` scripted input, `--record=file.txt`
+  records input (in logic frames, with a savestate `file.txt.1.state` at the race's start;
+  `--input=@file.txt` plays it back exactly), `--no-video`, `--window=1280x960`,
+  `--count=file` calls per function, `--background` (test runs: no start window, the game's
+  window on another monitor and without taking the focus).
 
 ## Known facts about the game
 
@@ -68,8 +69,8 @@ boundaries (`data/functions.json`) and our notes by address (`data/symbols.txt`)
   default): the game's primitive lists drawn by OpenGL in palette indices. The HUD (its lists
   and pictures, 0x457370) goes to the GPU too and the present shows the GPU's picture; only
   what writes the frame buffer itself (iris, end board, debug text) has it read back first
-  (`gpu::sync`). A missed writer is logged ("pages of the frame buffer written"). `RUSTIGNITION_GPU=1` turns it on for a test run,
-  `RUSTIGNITION_GPU_CHECK=<dir>` draws both and compares them.
+  (`gpu::sync`). A missed writer is logged ("pages of the frame buffer written"). `--gpu=1` turns it on for a test run,
+  `--gpu-check=<dir>` draws both and compares them.
 - Code outside executable sections (`Game::code_in_data`): a decoder at 0x499abc..0x499b95
   in .data (jump table behind it), and the whole section `code` (0x64e000..0x64f597,
   flagged as writable data) with the renderer's routines.
@@ -87,10 +88,10 @@ boundaries (`data/functions.json`) and our notes by address (`data/symbols.txt`)
 ## Testing
 
 - Scripted run into a race (fresh settings: move `ign_win.btz` away first and put it back
-  after; it is the user's): `RUSTIGNITION_INPUT="6000:Enter 18000:Enter 22000:Enter
+  after; it is the user's): `--input="6000:Enter 18000:Enter 22000:Enter
   25000:Enter 28000:Enter 31000:Enter 34000:Enter 37000:Enter 40000:Enter 45000:Up*25000"`
-  `target/release/rust_ignition.exe game_files/Ignition/IGN_WIN.EXE`.
-- Test runs always with `RUSTIGNITION_BACKGROUND=1` (the user keeps working on the main monitor).
+  after `target/release/rust_ignition.exe game_files/Ignition/IGN_WIN.EXE`.
+- Test runs always with `--background=1` (the user keeps working on the main monitor).
 - To reach a place in a race, let the user record (`RECORD`) and replay it: a hand-made
   script never gets there. A replay drifts from the recording (the more, the more the build
   changed since): F11 while recording also saves the whole game at the next logic frame
@@ -98,12 +99,12 @@ boundaries (`data/functions.json`) and our notes by address (`data/symbols.txt`)
   before the place. Replays run with the settings they were made with (the user's
   `ign_win.btz`: copy the current file right before each run, put that copy back after it;
   never an older backup, the user changes settings between runs). Recordings belong in the scratchpad.
-- Screenshots into the scratchpad (`RUSTIGNITION_SHOT=<dir>/s{t}.png`), never into the repo.
-  `RUSTIGNITION_SHOT_AFTER=<ms>` takes none before then and `RUSTIGNITION_SHOT_EVERY=<ms>` sets
+- Screenshots into the scratchpad (`--shot=<dir>/s{t}.png`), never into the repo.
+  `--shot-after=<ms>` takes none before then and `--shot-every=<ms>` sets
   the interval (500): screenshots slow the menus and a replay goes elsewhere.
-- `RUSTIGNITION_SAMPLE=1`: crash reports name the guest instruction.
-- `RUSTIGNITION_RACE_LOG=1`: pictures a logic frame and objects mixed, every 10 s of race.
-  `RUSTIGNITION_PICTURE_LOG=<file>`: per picture its time, alpha, camera x, an object's x.
+- `--sample=1`: crash reports name the guest instruction.
+- `--race-log=1`: pictures a logic frame and objects mixed, every 10 s of race.
+  `--picture-log=<file>`: per picture its time, alpha, camera x, an object's x.
 - The port's settings are in `game_files/Ignition/registry.txt` (`MaxFps`, `VSync`,
   `RaceRows`, `GpuRenderer`). A replay can change them through the F10 menu: copy the file
   before a run and put it back after it, like ign_win.btz. New F10 rows go on a page of their

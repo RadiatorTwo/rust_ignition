@@ -1,7 +1,9 @@
 # PLAN — Ignition
 
 The way through: recomp_kit's docs/GUIDE.md. Tick off what is done, note what was learned.
-Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
+Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29. Taken since (2026-12-13):
+5523515, b55fe76, 7b37983, f6509f1, 55125ea, 83605eb, dab7531 (patched `crates/gilrs-core`),
+09de928 (switches as command-line options), 9e41d9b. Not taken: Glide, PowerVR, MMX, Watcom.
 
 ## 1. Start
 
@@ -13,9 +15,9 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
 ## 2. Window and menu
 
 - [x] the game opens its window
-- [x] language selection, intro and the attract demo race show (`RUSTIGNITION_SHOT`)
+- [x] language selection, intro and the attract demo race show (`--shot`)
 - [x] the main menu shows, races start and play (keyboard; Xbox pad is detected)
-- [ ] the menu answers to mouse and keys (`RUSTIGNITION_INPUT`)
+- [ ] the menu answers to mouse and keys (`--input`)
 
 ## 3. Playing
 
@@ -100,7 +102,7 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
      (each batch is two draws now, with a framebuffer and program switch).
    Open: the read back (~0.6 ms a picture, its latency) is now the largest item; places with
    much smoke make 130..200 batches a list (each blending triangle that overlaps one before
-   it in its batch starts a new one). `RUSTIGNITION_GPU_CHECK`: ~3% of pixels differ (edges,
+   it in its batch starts a new one). `--gpu-check`: ~3% of pixels differ (edges,
    the game's linear perspective over 16 pixels, its fixed point steps in large affine
    triangles); thin seams along some edges not looked at yet. Menus (320x200) and the HUD
    stay software. Linux not tried.
@@ -114,7 +116,7 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
    for ~320 triangles, the CPU idle meanwhile). Blending batches read the picture itself after
    a glTextureBarrier instead of a copy made for each (`gl::texture_barrier`; the copy stays
    where the driver has no barrier): a race 8.5..8.8 -> 12.1 pictures a logic frame (+40%),
-   `RUSTIGNITION_GPU_CHECK` unchanged (2.0%). Still 46% of the game thread in glReadPixels
+   `--gpu-check` unchanged (2.0%). Still 46% of the game thread in glReadPixels
    (437 fps). Next, in this order (agreed with the user: batches first, then decide):
    a. Done 2026-12-06: fewer batches (`render.rs` `levels`). Each triangle comes after every
       earlier one it meets (insides overlap, `Drawn::meets`; a shared edge does not count:
@@ -123,7 +125,7 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
       Offline on dumped lists: bounds alone (sprites' two triangles always overlap) 80 draws,
       exact overlap 38, before 136. Replay `boost.txt` (the user's settings, MSAA 8, filter
       16): 65..420 -> 16..58 draws a list, 2.2..4.4 -> 4.0..5.5 pictures a logic frame (most
-      where there is smoke). `RUSTIGNITION_GPU_CHECK` unchanged (old and new 20.4%; the 2%
+      where there is smoke). `--gpu-check` unchanged (old and new 20.4%; the 2%
       above likely before the perspective-correct drawing, e25ce0d). The race log prints batches and
       triangles a list.
    b. Done 2026-12-07 (user's choice: the HUD on the GPU, no extra latency). The race's
@@ -144,7 +146,7 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
       a logic frame; effects off 9.4..11.6. Seen: split screen, the race start (iris). Not
       seen: the end board, the pause menu, one player.
    How it was measured: replay `boost.txt` (the user's settings, a savestate at the race's
-   start) with `RUSTIGNITION_SAMPLE=1 RUSTIGNITION_RACE_LOG=1`; old and new exe in turns,
+   start) with `--sample=1 --race-log=1`; old and new exe in turns,
    twice each (the race's "pictures a logic frame" is the measure; the sample's fps include
    the menus). Host addresses (`rust_ignition.exe+0x...`): a build with a link map
    (`cargo rustc --release --bin rust_ignition --target-dir target/map -- -C
@@ -243,7 +245,7 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
   Open: the rear view and the replay's cameras with the clipping not looked at yet.
 - Measuring with the replay: the test window's monitor changes between runs (2560x1440 or
   1920x1023), and the replay is not exact (its savestate does not load): compare within one
-  run (`RUSTIGNITION_GPU_CHECK` draws both). A row added to an F10 page moves the rows the
+  run (`--gpu-check` draws both). A row added to an F10 page moves the rows the
   recording navigates to (the menu wraps): new settings go to a page of their own. The
   recording changes F10 settings (registry.txt): put it back after each run, like
   ign_win.btz. Screenshots are written on a thread of their own (a 9 MB PNG on the present
@@ -332,7 +334,7 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29.
   lowered) was based on a misread primitive and is gone.
   Tests: lifter switches (NO_USUAL87, FLAGS_ALL, X87 cache off, NO_NEAR24) changed nothing;
   no self-modifying code; not the frame rate.
-- Crash reports name the guest instruction with `RUSTIGNITION_SAMPLE=1` (`jit::guest_at`).
+- Crash reports name the guest instruction with `--sample=1` (`jit::guest_at`).
 - Changes to the framework copy, brought into recomp_kit on 2026-11-30 (its dsound.rs
   already had DSSCL_WRITEPRIMARY from Motorhead, with a 3x gain for the game's own mix):
   - `Image::relocated`; `find_functions` and `Program::build` take only relocated words

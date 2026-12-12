@@ -23,7 +23,7 @@
 //! this missed is logged (the frame buffer's write watch). Only the lists of a view's 3D are
 //! the world (`WORLD_RETURNS`).
 //!
-//! `RUSTIGNITION_GPU_CHECK=<dir>` compares both renderers (`check.rs`).
+//! `--gpu-check=<dir>` compares both renderers (`check.rs`).
 
 mod blend;
 mod check;

@@ -186,7 +186,7 @@ void main() {
 "#;
 
 /// The geometry moved by half a pixel up and left: the game's renderer takes a pixel's
-/// texture place at its corner, GL at its middle (compared with `RUSTIGNITION_GPU_CHECK`: 11%
+/// texture place at its corner, GL at its middle (compared with `--gpu-check`: 11%
 /// of the pixels differed, 3% this way, the rest mostly the perspective the game makes linear
 /// over 16 pixels).
 pub const SHIFT: (f32, f32) = (-0.5, -0.5);

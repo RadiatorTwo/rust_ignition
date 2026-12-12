@@ -151,7 +151,7 @@ static RACE_CLOCK: Mutex<u32> = Mutex::new(0);
 /// A picture between logic frames is being drawn.
 static PICTURE: AtomicBool = AtomicBool::new(false);
 
-/// `RUSTIGNITION_RACE_LOG=1` (scripted tests): pictures and what they mixed, every 10 s of race.
+/// `--race-log=1` (scripted tests): pictures and what they mixed, every 10 s of race.
 fn race_log() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| recomp::config::env("RACE_LOG").is_some())

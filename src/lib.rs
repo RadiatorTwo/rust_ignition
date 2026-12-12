@@ -25,8 +25,6 @@ static VERSIONS: [Version; 1] = [Version {
 
 static ID: Identity = Identity {
     title: "Ignition",
-    // the prefix of the debug switches (RUSTIGNITION_INPUT, RUSTIGNITION_SHOT, ...)
-    env_prefix: "RUSTIGNITION",
     exe: "IGN_WIN.EXE",
     versions: &VERSIONS,
     // where the original installer put the game (GetModuleFileName answers with it)

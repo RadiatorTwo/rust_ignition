@@ -297,7 +297,7 @@ fn mix_camera(a: &Camera, b: &Camera, t: f64) -> Camera {
     })
 }
 
-/// `RUSTIGNITION_PICTURE_LOG=file` (scripted tests): for each picture the time it was drawn
+/// `--picture-log=file` (scripted tests): for each picture the time it was drawn
 /// (ms), its alpha (999: none), the first camera's x and the first moved object's x.
 fn picture_log() -> Option<&'static str> {
     static P: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();

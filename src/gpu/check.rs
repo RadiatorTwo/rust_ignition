@@ -1,4 +1,4 @@
-//! `RUSTIGNITION_GPU_CHECK=<dir>`: each list the GPU would draw is drawn by both renderers,
+//! `--gpu-check=<dir>`: each list the GPU would draw is drawn by both renderers,
 //! the software's shown. The share of pixels that differ is logged every 2 s. Every 10 s both
 //! pictures and their difference are written to `dir` (PGM, the indices as grey), with the
 //! places where a whole 5x5 block differs and the triangles over them (a missing or wrongly
