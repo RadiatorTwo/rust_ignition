@@ -14,6 +14,8 @@ glow = "0.18.0"
 [workspace]
 resolver = "3"
 members = [".", "crates/recomp", "crates/win32", "crates/indeo", "crates/tools"]
+# a patched copy of a published crate, used through [patch.crates-io] below
+exclude = ["crates/gilrs-core"]
 
 [workspace.package]
 version = "0.1.0"
@@ -34,6 +36,11 @@ sha2 = "0.11.1"
 [features]
 # test-only debug commands, never in a release: cargo build --release --features cheats
 cheats = []
+
+# gilrs-core with fixes for Windows Gaming Input (hotplug, Steam Input, vibration):
+# crates/gilrs-core/PATCH-NOTES.md
+[patch.crates-io]
+gilrs-core = { path = "crates/gilrs-core" }
 
 [profile.dev]
 opt-level = 1

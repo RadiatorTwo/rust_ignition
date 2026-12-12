@@ -17,5 +17,9 @@ rust_ignition = { path = ".." }
 # the framework's launcher, copied from recomp_kit (its look is this crate's: look.rs)
 launcher = { path = "../crates/launcher" }
 
+# the game's patched gilrs-core (see the game's Cargo.toml)
+[patch.crates-io]
+gilrs-core = { path = "../crates/gilrs-core" }
+
 [profile.release]
 strip = true
