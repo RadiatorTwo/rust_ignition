@@ -198,6 +198,7 @@ pub fn time_step(c: &mut Cpu) {
         crate::pictures::forget();
     }
     LOGIC.frame(|| picture(c), &PACER, frame_limit::min_period());
+    crate::pictures::mark("L", FRAME.load(Ordering::Relaxed) as f64);
     *LAST.lock().unwrap() = Some(Instant::now());
     input_clock::logic_frame(LOGIC.frame_time());
     FRAME.fetch_add(1, Ordering::Relaxed);
@@ -322,12 +323,15 @@ fn picture(c: &mut Cpu) {
 /// The flip: each picture waits for its turn (vsync and the limit chosen). In a picture between
 /// frames no other guest thread may run: the wait keeps the turn.
 pub fn flip(c: &mut Cpu) {
+    crate::pictures::mark("E", 0.0);
     if PICTURE.load(Ordering::Relaxed) {
         frame_limit::pace(&PACER, Duration::ZERO);
     } else {
         without_turn(|| frame_limit::pace(&PACER, Duration::ZERO));
     }
+    crate::pictures::mark("P", 0.0);
     call_original(c, FLIP.at());
+    crate::pictures::mark("Q", 0.0);
 }
 
 /// The menu's rows for the pictures' pace.

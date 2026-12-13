@@ -320,6 +320,28 @@ pub static MIXED: AtomicU64 = AtomicU64::new(0);
 
 /// Draw (`f`) with everything at `alpha` / 256 of the way from the last logic frame to the
 /// newest, then everything put back.
+/// `--picture-log`: a line `tag time value` (L: logic frame, E: picture drawn, P: its turn
+/// came, Q: handed to the present thread), and the present thread's stages before it.
+pub fn mark(tag: &str, v: f64) {
+    if let Some(path) = picture_log() {
+        use std::io::Write;
+        let t = t0().elapsed().as_secs_f64() * 1000.0;
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
+        use win32::platform::gl::{PRESENT_LOG, PRESENT_MARKS};
+        PRESENT_LOG.store(true, Ordering::Relaxed);
+        for (k, s) in std::mem::take(&mut *PRESENT_MARKS.lock().unwrap()) {
+            let st = s.saturating_duration_since(t0()).as_secs_f64() * 1000.0;
+            let _ = writeln!(f, "{} {st:.3} 0", k as char);
+        }
+        let _ = writeln!(f, "{tag} {t:.3} {v:.3}");
+    }
+}
+
+fn t0() -> std::time::Instant {
+    static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    *T0.get_or_init(std::time::Instant::now)
+}
+
 pub fn draw(alpha: Option<u32>, f: impl FnOnce()) {
     let mut objects = Vec::new();
     let mut cams = Vec::new();
@@ -358,8 +380,7 @@ pub fn draw(alpha: Option<u32>, f: impl FnOnce()) {
     }
     if let Some(path) = picture_log() {
         use std::io::Write;
-        static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-        let t = T0.get_or_init(std::time::Instant::now).elapsed().as_secs_f64() * 1000.0;
+        let t = t0().elapsed().as_secs_f64() * 1000.0;
         let cam = cameras().first().map_or(0.0, |&c| rd64(c + 0x78));
         let obj = STATE
             .lock()
@@ -368,7 +389,7 @@ pub fn draw(alpha: Option<u32>, f: impl FnOnce()) {
             .and_then(|s| s.objects.keys().min().copied())
             .map_or(0.0, |o| read_pose(o).at[0] as f64 + fracs.get(&o).map_or(0.0, |f| f[0]));
         let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
-        let _ = writeln!(f, "{t:.3} {} {cam:.3} {obj:.3}", alpha.unwrap_or(999));
+        let _ = writeln!(f, "D {t:.3} {} {cam:.3} {obj:.3}", alpha.unwrap_or(999));
     }
     DRAWN.fetch_add(1, Ordering::Relaxed);
     MIXED.fetch_add(objects.len() as u64, Ordering::Relaxed);

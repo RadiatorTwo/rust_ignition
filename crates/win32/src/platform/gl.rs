@@ -13,6 +13,7 @@ use glutin::surface::{GlSurface, Surface, SwapInterval, WindowSurface};
 use glutin_winit::GlWindow;
 use raw_window_handle::HasWindowHandle;
 use std::num::NonZeroU32;
+use std::sync::atomic::Ordering;
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{Window, WindowAttributes};
 
@@ -772,6 +773,7 @@ impl Shared {
         slot: usize,
         shot: bool,
     ) -> Option<(Vec<u32>, u32, u32)> {
+        present_mark(b'a');
         let _p = PAINT.lock().unwrap_or_else(|e| e.into_inner());
         // SAFETY: the window's surface lives as long as the window (see SharedParts)
         let surface = unsafe { &*self.surface };
@@ -809,13 +811,16 @@ impl Shared {
                 }
             }
         }
+        present_mark(b'b');
         let _ = surface.swap_buffers(&self.context);
+        present_mark(b'c');
         if vsync != 0 && super::frame_limit::display_pace() {
             // each swap waits for its refresh: nothing queued ahead of the screen, and the
             // swaps' ends give the refreshes of the window's display (`swap_grid`)
             unsafe { self.gl.finish() };
             note_swap(std::time::Instant::now());
         }
+        present_mark(b'S');
         #[cfg(not(windows))]
         release_surface(&self.context);
         out
@@ -835,12 +840,42 @@ struct Grid {
 
 static GRID: std::sync::Mutex<Option<Grid>> = std::sync::Mutex::new(None);
 
+/// The present thread's stages (a: start, b: painted, c: swap returned, S: done), kept while
+/// `PRESENT_LOG` is set and taken by a port's picture log (Ignition `--picture-log`).
+pub static PRESENT_LOG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static PRESENT_MARKS: std::sync::Mutex<Vec<(u8, std::time::Instant)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn present_mark(k: u8) {
+    if PRESENT_LOG.load(std::sync::atomic::Ordering::Relaxed) {
+        PRESENT_MARKS.lock().unwrap().push((k, std::time::Instant::now()));
+    }
+}
+
 /// Swaps on the grid (less those off it) before it is used.
 const GRID_GOOD: u32 = 30;
+
+/// Swaps (vsync, waited for) since the last one on a locked grid, and when the last ended.
+static OFF_GRID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static LAST_SWAP: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// The display shows each picture when it comes (variable refresh: G-Sync, FreeSync): with
+/// vsync the swaps keep to no grid of refreshes. A pace on a grid then put pictures 1, 1.5, 2
+/// or 2.5 refreshes apart as the grid's points fell (a 480 Hz display: worse than no vsync);
+/// they are paced by the clock alone instead, each swapped at the time it was drawn for.
+pub fn refresh_free() -> bool {
+    OFF_GRID.load(Ordering::Relaxed) >= 4 * GRID_GOOD
+        && LAST_SWAP
+            .lock()
+            .unwrap()
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(200))
+}
 
 /// A swap (vsync, waited for) ended at `t`: the grid moves a little towards it. A swap off the
 /// grid (one that did not wait: a window the driver does not sync, a hitch) counts against it.
 fn note_swap(t: std::time::Instant) {
+    *LAST_SWAP.lock().unwrap() = Some(t);
+    OFF_GRID.store(OFF_GRID.load(Ordering::Relaxed).saturating_add(1), Ordering::Relaxed);
     let Some(hz) = super::window::refresh_hz() else {
         *GRID.lock().unwrap() = None;
         return;
@@ -856,6 +891,9 @@ fn note_swap(t: std::time::Instant) {
             gr.every += 0.02 * r * gr.every / k;
             gr.good = (gr.good + 1).min(4 * GRID_GOOD);
             gr.locked |= gr.good >= GRID_GOOD;
+            if gr.locked {
+                OFF_GRID.store(0, Ordering::Relaxed);
+            }
             return;
         }
         // (in a race at times a third of them end early, the swap not waiting: the grid stays

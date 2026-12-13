@@ -129,30 +129,68 @@ impl LogicClock {
 /// The pace of the pictures, called at each buffer swap (`pace`). A sleep may last a
 /// millisecond longer than asked: the last part before the due time is spun (Nuclear Strike
 /// at 240 fps: pictures 3.7 to 4.7 ms apart with a sleep, ~4.2 with the spin).
+///
+/// A picture is drawn for the turn `next_shown` gives and swapped at that turn: the time it is
+/// drawn for and the time it is shown are the same, however long it took to draw. That turn
+/// is one its drawing likely makes (`mean`, `draw`: how long pictures took from `next_shown` to
+/// `pace`).
 pub struct Pacer {
-    next: Mutex<Option<Instant>>,
+    s: Mutex<PaceState>,
+}
+
+struct PaceState {
+    /// The next turn (None: unlimited, no turns).
+    next: Option<Instant>,
+    /// The time between two refreshes the turns keep to (zero: none).
+    every: Duration,
+    /// The last `next_shown`: when it was asked and the turn it gave.
+    asked: Option<(Instant, Instant)>,
+    /// How long pictures take to draw: the mean and the mean deviation from it.
+    mean: f64,
+    draw: f64,
 }
 
 impl Pacer {
     pub const fn new() -> Self {
         Pacer {
-            next: Mutex::new(None),
+            s: Mutex::new(PaceState {
+                next: None,
+                every: Duration::ZERO,
+                asked: None,
+                draw: 0.0,
+                mean: 0.0,
+            }),
         }
+    }
+
+    /// The turn the picture being swapped was drawn for, its drawing time noted.
+    fn asked(s: &mut PaceState, now: Instant) -> Option<Instant> {
+        let (at, turn) = s.asked.take()?;
+        // a pause (a menu, a load) is no picture's drawing
+        let took = (now - at).as_secs_f64().min(0.05);
+        s.draw += ((took - s.mean).abs() - s.draw) / 16.0;
+        s.mean += (took - s.mean) / 16.0;
+        Some(turn)
     }
 
     /// Wait for this swap's turn, the next `period` later (zero: unlimited, no wait).
     pub fn pace(&self, period: Duration) {
-        if period.is_zero() {
-            *self.next.lock().unwrap() = None;
-            return;
-        }
         let now = Instant::now();
-        let at = self.next.lock().unwrap().filter(|&t| t > now);
+        let at = {
+            let mut s = self.s.lock().unwrap();
+            let turn = Self::asked(&mut s, now);
+            s.every = Duration::ZERO;
+            if period.is_zero() {
+                s.next = None;
+                return;
+            }
+            turn.or(s.next).filter(|&t| t > now)
+        };
         if let Some(t) = at {
             sleep_until(t);
         }
         // the next one: a period after this, or after now if the game fell behind
-        *self.next.lock().unwrap() = Some(at.unwrap_or(now) + period);
+        self.s.lock().unwrap().next = Some(at.unwrap_or(now) + period);
     }
 
     /// As `pace`, each turn moved to the refreshes of the display (`refresh`: one of them and
@@ -165,17 +203,21 @@ impl Pacer {
             return self.pace(period);
         };
         let now = Instant::now();
-        let want = self
-            .next
-            .lock()
-            .unwrap()
-            .filter(|&t| t > now)
-            .unwrap_or(now);
-        // the grid: refreshes less half a refresh; the nearest point to the turn wanted, not
-        // before now
-        let half = every / 2;
+        let (turn, want) = {
+            let mut s = self.s.lock().unwrap();
+            let turn = Self::asked(&mut s, now);
+            s.every = every;
+            (turn, s.next.filter(|&t| t > now).unwrap_or(now))
+        };
+        // the grid: just after each refresh; the nearest point to the turn wanted, not before
+        // now. Not halfway between two: a picture handed over there made the refresh after
+        // it or, while the present thread was still busy with the last (its swap waiting for
+        // the refresh), the one after that, and both states lasted. A logic frame's longer
+        // picture switched between them: shown a refresh earlier or later than its `alpha`
+        // (Ignition, 240 Hz: a quarter of the pictures). Just after a refresh the swap before
+        // has ended and the picture has a whole refresh to make the next one.
         let grid = |t: Instant| -> Instant {
-            let base = vblank + half;
+            let base = vblank + every / 8;
             let k = if t >= base {
                 ((t - base).as_secs_f64() / every.as_secs_f64()).round()
             } else {
@@ -184,22 +226,45 @@ impl Pacer {
             let off = every.mul_f64(k.abs());
             if k >= 0.0 { base + off } else { base - off }
         };
-        let mut at = grid(want);
-        while at < now {
-            at += every;
-        }
+        // the turn the picture was drawn for, also a little late (it still makes the refresh
+        // after it); another turn showed it a refresh earlier or later than drawn
+        let at = match turn {
+            Some(t) if now < t + every / 2 => grid(t),
+            _ => {
+                let mut at = grid(want);
+                while at < now {
+                    at += every;
+                }
+                at
+            }
+        };
         sleep_until(at);
-        *self.next.lock().unwrap() = Some(at + period);
+        self.s.lock().unwrap().next = Some(at + period);
     }
 
-    /// When a picture drawn now will be shown: at the next swap's turn, or now.
+    /// When a picture drawn now will be shown: at the first turn its drawing can make (one it
+    /// would miss went to the turn after), unlimited when it will likely be done.
     pub fn next_shown(&self) -> Instant {
         let now = Instant::now();
-        self.next
-            .lock()
-            .unwrap()
-            .filter(|&t| t > now)
-            .unwrap_or(now)
+        let mut s = self.s.lock().unwrap();
+        // most pictures are done by then; a later one is still swapped at its turn
+        let ready = now + Duration::from_secs_f64(s.mean + 2.0 * s.draw);
+        let shown = match s.next {
+            Some(t) if !s.every.is_zero() => {
+                // whole refreshes on from the turn: it stays on the grid
+                let mut t = t;
+                if t < ready {
+                    let k = ((ready - t).as_secs_f64() / s.every.as_secs_f64()).ceil();
+                    t += s.every.mul_f64(k);
+                }
+                t
+            }
+            // by the clock alone: when it will be done, if later than the turn
+            Some(t) => t.max(ready),
+            None => now + Duration::from_secs_f64(s.mean),
+        };
+        s.asked = Some((now, shown));
+        shown
     }
 }
 

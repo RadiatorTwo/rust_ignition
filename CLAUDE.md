@@ -104,7 +104,9 @@ boundaries (`data/functions.json`) and our notes by address (`data/symbols.txt`)
   the interval (500): screenshots slow the menus and a replay goes elsewhere.
 - `--sample=1`: crash reports name the guest instruction.
 - `--race-log=1`: pictures a logic frame and objects mixed, every 10 s of race.
-  `--picture-log=<file>`: per picture its time, alpha, camera x, an object's x.
+  `--picture-log=<file>`: per picture `D` time, alpha, camera x, an object's x, then its
+  stages (`E` drawn, `P` its turn, `Q` handed over; the present thread's `a b c S`) and `L`
+  per logic frame. Analysis scripts: what the drawn-for times do against the swaps.
 - The port's settings are in `game_files/Ignition/registry.txt` (`MaxFps`, `VSync`,
   `RaceRows`, `GpuRenderer`). A replay can change them through the F10 menu: copy the file
   before a run and put it back after it, like ign_win.btz. New F10 rows go on a page of their

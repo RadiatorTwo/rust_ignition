@@ -82,6 +82,14 @@ pub fn pace(pacer: &Pacer, shortest: Duration) {
         return pacer.pace(min);
     }
     super::gl::set_vsync(true);
+    if super::gl::refresh_free() {
+        // a display with a variable refresh shows each picture at its swap: no grid, at most
+        // one picture a refresh
+        let refresh = super::window::refresh_hz().map_or(Duration::ZERO, |hz| {
+            Duration::from_secs_f64(1.0 / hz)
+        });
+        return pacer.pace(min.max(refresh));
+    }
     // the window's display's refreshes: the compositor's (only for the main display) or as
     // the swaps show them; else its rate alone
     let refresh = super::window::vblank()

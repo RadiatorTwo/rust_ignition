@@ -323,6 +323,19 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29. Taken since (
   out on the way (measured on the logic's own values, not the pictures'): the game's camera
   (0x43c910, once a logic frame per player) moves as smoothly as the car (speed p50 0.7%),
   and the pictures' times against their alpha err by at most 0.2 ms.
+- 500 fps that did not look smooth (user, 2026-12-13, 480 Hz display, fullscreen). Measured
+  with `--picture-log` (each picture's drawn-for time against its turn and its swap): with
+  vsync a quarter of the pictures were shown a refresh earlier or later than drawn for. The
+  pace put the turn halfway between refreshes, then chose another turn when the drawing was
+  late; the present thread had two lasting states (shown 0.5 or 1.5 refreshes after the
+  turn) that logic frames switched between. Now (`tween::Pacer`) each picture is drawn for a
+  turn it likely makes (mean drawing time plus twice its deviation) and swapped at exactly
+  that turn, turns just after a refresh. 240 Hz test display: 23% of turns off, now 0.5%.
+  The user's log showed swaps on no grid at all with vsync (variable refresh: G-Sync /
+  FreeSync): `gl::refresh_free` notices that, the pace then keeps to the clock alone.
+  Without vsync the picture is drawn for the expected swap (now plus the mean drawing time).
+  Open: the user's result on the 480 Hz variable-refresh display; a picture costs ~2 ms of
+  game thread (drawing 1.3, restore 0.4), a 480 Hz refresh is 2.08 ms.
 - What the drawing reads: probed by changing one value, drawing again and comparing the
   frame buffer. The car records' doubles are not drawn at all. The renderer draws objects
   (0x2a bytes, int place +0xc.., 16-bit turns +0x18.., 3600 a turn) that the logic places
