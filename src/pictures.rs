@@ -41,12 +41,18 @@ const CAMERA_SIZE: u32 = 0xc8;
 const PLAYERS: Us = Us(0x6192f0);
 
 /// A camera's doubles that the drawing reads (and those beside them, their other mode): turns
-/// in degrees (`DEGREES`) or radians (`RADIANS`), the rest places and distances.
+/// in degrees (`DEGREES`), radians (`RADIANS`) or tenths of a degree (`TENTHS`), the rest
+/// places and distances.
 const CAMERA_FIELDS: [u32; 15] = [
     0x0, 0x8, 0x28, 0x30, 0x38, 0x40, 0x48, 0x68, 0x70, 0x78, 0x80, 0x88, 0x90, 0x98, 0xa0,
 ];
 const DEGREES: [u32; 3] = [0x0, 0x40, 0x48];
 const RADIANS: [u32; 2] = [0x8, 0x28];
+/// The heading the race's drawing turns the view by (0x436deb: +0x68 forward, +0x70 the rear
+/// view), 0..3600: 450 degrees less the turn at +0x8, and that plus half a turn. Taken for
+/// places, the step from 3599 to 0 was a jump: for that logic frame the view showed the
+/// newest heading at once (the camera twitched in curves, each time it turned past north).
+const TENTHS: [u32; 2] = [0x68, 0x70];
 
 /// The most an object moves in a logic frame to be interpolated (world units): more is a
 /// jump (a car put back on the track).
@@ -281,6 +287,8 @@ fn mix_camera(a: &Camera, b: &Camera, t: f64) -> Camera {
             360.0
         } else if RADIANS.contains(&f) {
             std::f64::consts::TAU
+        } else if TENTHS.contains(&f) {
+            3600.0
         } else {
             0.0
         };
@@ -293,7 +301,9 @@ fn mix_camera(a: &Camera, b: &Camera, t: f64) -> Camera {
         } else if d.abs() > MAX_STEP as f64 {
             return b[k];
         }
-        a[k] + d * t
+        let v = a[k] + d * t;
+        // kept in the game's range, 0..3600
+        if TENTHS.contains(&f) { v.rem_euclid(full) } else { v }
     })
 }
 
@@ -372,5 +382,33 @@ pub fn draw(alpha: Option<u32>, f: impl FnOnce()) {
     }
     for (c, v) in cams {
         write_camera(c, &v);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn field(f: u32) -> usize {
+        CAMERA_FIELDS.iter().position(|&x| x == f).unwrap()
+    }
+
+    #[test]
+    fn heading_in_tenths_turns_past_north() {
+        let (mut a, mut b) = ([0.0; 15], [0.0; 15]);
+        let k = field(0x68);
+        (a[k], b[k]) = (3590.0, 10.0);
+        assert!((mix_camera(&a, &b, 0.25)[k] - 3595.0).abs() < 1e-9);
+        assert!((mix_camera(&a, &b, 0.75)[k] - 5.0).abs() < 1e-9);
+        (a[k], b[k]) = (10.0, 3590.0);
+        assert!((mix_camera(&a, &b, 0.75)[k] - 3595.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn place_still_jumps() {
+        let (a, mut b) = ([0.0; 15], [0.0; 15]);
+        let k = field(0x78);
+        b[k] = 1000.0;
+        assert_eq!(mix_camera(&a, &b, 0.5)[k], 1000.0);
     }
 }

@@ -314,6 +314,15 @@ Framework in `crates/`: copied from recomp_kit dcbbcb3 2026-11-29. Taken since (
   it is uploaded (`blend::half`). Measured with the user's msaa.txt (per picture its draw,
   GPU and read back times): 14 such pictures before, 0 in two runs after, the median
   unchanged. MSAA alone and filtering alone both had them, effects off none.
+- The camera twitched now and then in curves (user, 2026-12-13). The race's drawing turns the
+  view by the camera's heading in tenths of a degree (+0x68, +0x70 for the rear view, 0..3600:
+  450 degrees less the turn at +0x8; read at 0x436deb), which `mix_camera` took for a place:
+  each time the heading passed north (3599 to 0) the step was more than `MAX_STEP` and that
+  logic frame's pictures showed the newest heading at once. Now a turn like the others (the
+  short way, kept in 0..3600). The user's boost.txt: 15 such frames in 71 s of race. Ruled
+  out on the way (measured on the logic's own values, not the pictures'): the game's camera
+  (0x43c910, once a logic frame per player) moves as smoothly as the car (speed p50 0.7%),
+  and the pictures' times against their alpha err by at most 0.2 ms.
 - What the drawing reads: probed by changing one value, drawing again and comparing the
   frame buffer. The car records' doubles are not drawn at all. The renderer draws objects
   (0x2a bytes, int place +0xc.., 16-bit turns +0x18.., 3600 a turn) that the logic places

@@ -27,7 +27,8 @@
 0x603ad0 last_step_ticks  time of the last logic step in ticks (double)
 0x494990 still  with [0x552f10] == 2 the race's logic stands still (pause)
 0x552f18 race_state  4 while the race runs
-0x5daff4 cameras  pointer: a camera record of 0xc8 bytes per player (doubles: turns +0 (deg), +8 (rad), place +0x78/+0x80/+0x88)
+0x5daff4 cameras  pointer: a camera record of 0xc8 bytes per player (doubles: turns +0 (deg), +8 (rad), heading +0x68 (tenths of a degree, 0..3600, the view's; +0x70 rear), place +0x78/+0x80/+0x88, target +0x90/+0x98/+0xa0)
+0x43c910 camera_update  a player's camera ([0x5285c0]), once a logic frame, from the car record
 0x5daffc cars  pointer: car records of 0x484c bytes (doubles: place +0, +8, +0x10, heading +0xf8); not what is drawn
 0x6192f0 players  cars in the race
 0x4949a4 viewed_player  the player whose camera is shown
